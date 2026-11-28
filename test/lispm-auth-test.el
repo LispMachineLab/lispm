@@ -94,6 +94,7 @@
                 :prompt (plist-get page :prompt)
                 :confirm (plist-get page :confirm)
                 :change (plist-get page :change)
+                :reset (plist-get page :reset)
                 :message (plist-get page :message))
           lispm-auth-test--page-shows)
     (lispm-auth--page-redraw page)))
@@ -304,7 +305,11 @@ An explicitly supplied but invalid executable is an error, not a skip."
 (ert-deftest lispm-auth-test-incomplete-native-store-rejected ()
   (lispm-auth-test--with-store
     (make-directory (expand-file-name "native/items" lispm-auth-directory) t)
-    (should-error (lispm-auth-unlock) :type 'lispm-auth-error)
+    (let ((err (should-error (lispm-auth-unlock) :type 'lispm-auth-error)))
+      (should (string-match-p "Incomplete native store: wrapped key is missing"
+                              (error-message-string err)))
+      (should (string-match-p "M-x lispm-auth-reset-store"
+                              (error-message-string err))))
     (should-not lispm-auth-test--prompts)
     (should-not (file-exists-p (lispm-auth-key-file)))))
 
@@ -1840,7 +1845,8 @@ gone, so that nothing drifts across the page behind it."
         (should (cl-some (lambda (l) (string-search "TR:Encrypted Secrets" l)) lines))
         (should (cl-some (lambda (l) (string-search "TR:Return opens the store." l)) lines))
         (should (cl-some (lambda (l) (string-search "TR:Return confirms" l)) lines))
-        (should (cl-some (lambda (l) (string-search "TR:C-p changes the password" l)) lines))))))
+        (should (cl-some (lambda (l) (string-search "TR:C-p changes the password" l)) lines))
+        (should (cl-some (lambda (l) (string-search "TR:C-r resets the store" l)) lines))))))
 
 (ert-deftest lispm-auth-test-page-show-clears-side-and-dedicated-windows ()
   (save-window-excursion
@@ -1987,6 +1993,197 @@ Starting a solo application uses `lispm-auth-unlock-window', while starting
                             'cancel))))))
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
+
+(ert-deftest lispm-auth-test-confirm-reset-requires-both-steps ()
+  "Default reset confirmation requires both `yes-or-no-p' and exact `RESET'."
+  (let ((string-asked nil))
+    (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_prompt) nil))
+              ((symbol-function 'read-string)
+               (lambda (&rest _) (setq string-asked t) "RESET")))
+      (should-not (lispm-auth--confirm-reset))
+      (should-not string-asked)))
+  (dolist (typed '("" "reset" "no" "RESET "))
+    (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_prompt) t))
+              ((symbol-function 'read-string) (lambda (_prompt) typed)))
+      (should-not (lispm-auth--confirm-reset))))
+  (cl-letf (((symbol-function 'yes-or-no-p)
+             (lambda (prompt)
+               (should (string-search "conversations and files are untouched" prompt))
+               t))
+            ((symbol-function 'read-string)
+             (lambda (prompt)
+               (should (string-search "RESET" prompt))
+               "RESET")))
+    (should (lispm-auth--confirm-reset)))
+  (cl-letf (((symbol-function 'yes-or-no-p) (lambda (_prompt) (signal 'quit nil))))
+    (should-not (lispm-auth--confirm-reset))))
+
+(ert-deftest lispm-auth-test-reset-store-cancel-and-confirm ()
+  "Cancelling reset leaves secrets intact; confirming wipes `native/' and runs hooks."
+  (lispm-auth-test--with-service
+    (lispm-auth-test--with-store
+      (lispm-auth-set-app-requires-password 'terminal t)
+      (lispm-auth-test--make-store "hunter2" (cons "openai" "sk-keep-or-wipe"))
+      (let ((reset-fired 0)
+            (lock-fired 0))
+        (let ((lispm-auth-reset-hook
+               (list (lambda () (setq reset-fired (1+ reset-fired)))))
+              (lispm-auth-lock-hook
+               (list (lambda () (setq lock-fired (1+ lock-fired)))))
+              (lispm-auth-confirm-reset-function (lambda () nil)))
+          (should-not (lispm-auth-reset-store))
+          (should (= reset-fired 0))
+          (should (= lock-fired 0))
+          (should-not (lispm-auth-locked-p))
+          (should (file-exists-p (lispm-auth-key-file)))
+          (should (equal (lispm-auth--get "openai") "sk-keep-or-wipe"))
+          (setq lispm-auth-confirm-reset-function (lambda () t))
+          (should (lispm-auth-reset-store))
+          (should (= lock-fired 1))
+          (should (= reset-fired 1))
+          (should (lispm-auth-locked-p))
+          (should-not lispm-auth--data-key)
+          (should-not (file-exists-p (directory-file-name (lispm-auth-native-directory))))
+          (should-not (lispm-auth-store-exists-p))
+          ;; Unencrypted app declarations stay untouched across store resets.
+          (should (lispm-auth-app-requires-password-p 'terminal)))))))
+
+(ert-deftest lispm-auth-test-reset-store-repairs-incomplete-and-protects-legacy ()
+  "Reset repairs an incomplete native store while refusing legacy OpenPGP stores."
+  (lispm-auth-test--with-service
+    (lispm-auth-test--with-store
+      (let ((orphan (expand-file-name "orphan.gpg" (lispm-auth--secrets-directory))))
+        (make-directory (file-name-directory orphan) t)
+        (let ((file-name-handler-alist nil))
+          (with-temp-file orphan (insert "orphan")))
+        (should-error (lispm-auth-unlock) :type 'lispm-auth-error)
+        (let ((reset-fired 0))
+          (let ((lispm-auth-reset-hook
+                 (list (lambda () (setq reset-fired (1+ reset-fired))))))
+            (should (lispm-auth-reset-store t))
+            (should (= reset-fired 1))))
+        (should-not (lispm-auth-store-exists-p))
+        (setq lispm-auth-test--answers '("fresh-password"))
+        (should (lispm-auth-unlock))
+        (should-not (lispm-auth-locked-p)))))
+  (dolist (name '("secrets.gpg" "key.gpg" "secrets"))
+    (lispm-auth-test--with-store
+      (let ((file (expand-file-name name lispm-auth-directory)))
+        (if (equal name "secrets")
+            (make-directory file)
+          (let ((file-name-handler-alist nil))
+            (with-temp-file file (insert "legacy"))))
+        (should-error (lispm-auth-reset-store t) :type 'lispm-auth-error)
+        (should (file-exists-p file))))))
+
+(ert-deftest lispm-auth-test-page-offers-and-performs-reset ()
+  "Pressing `C-r' on the unlock page resets after confirmation and creates a new store."
+  (cl-letf (((symbol-function 'display-graphic-p) #'ignore))
+    (let ((footer (lispm-auth--page-footer '(:stage single :change t :reset t))))
+      (should (string-search "C-p changes the password" footer))
+      (should (string-search "C-r resets the store" footer))
+      (should (<= (+ 3 (string-width footer)) 80))))
+  (lispm-auth-test--with-service
+    (lispm-auth-test--with-store
+      (lispm-auth-test--make-store "old-secret-pw" (cons "id" "sk-old"))
+      (lispm-auth-lock)
+      (let* ((noninteractive nil)
+             (confirm-decisions '(nil t))
+             (reset-fired 0)
+             (lispm-auth-reset-hook
+              (list (lambda () (setq reset-fired (1+ reset-fired)))))
+             (lispm-auth-confirm-reset-function
+              (lambda () (pop confirm-decisions)))
+             (lispm-auth-password-function #'lispm-auth--read-password)
+             (lispm-auth--page-show-function #'lispm-auth-test--show-page)
+             (lispm-auth--page-hide-function #'lispm-auth-test--hide-page)
+             (lispm-auth--page-event-function #'lispm-auth-test--event)
+             (lispm-auth-test--events
+              (append '(?\C-r)
+                      (string-to-list "wrong") '(return)
+                      '(?\C-r)
+                      (string-to-list "brand-new") '(return)
+                      (string-to-list "brand-new") '(return)))
+             (lispm-auth-test--page-shows nil)
+             (lispm-auth-test--page-texts nil)
+             (lispm-auth-test--page-buffer nil))
+        (should (lispm-auth-start-apps '(desktop)))
+        (should (= reset-fired 1))
+        (should-not (lispm-auth-locked-p))
+        (should-not (lispm-auth--get "id"))
+        (let ((shown (reverse lispm-auth-test--page-shows)))
+          (should (equal (mapcar (lambda (p) (plist-get p :title)) shown)
+                         '("LispM" "LispM" "LispM" "Set a Password")))
+          (should (plist-get (nth 0 shown) :reset))
+          (should (plist-get (nth 2 shown) :reset))
+          (should-not (plist-get (nth 3 shown) :reset)))
+        (lispm-auth--set "id" "sk-new")
+        (lispm-auth-lock)
+        (let ((lispm-auth-password-function #'lispm-auth-test--password))
+          (setq lispm-auth-test--answers '("brand-new"))
+          (should (lispm-auth-unlock))
+          (should (equal (lispm-auth--get "id") "sk-new")))))))
+
+(ert-deftest lispm-auth-test-auto-lock-defers-while-user-active ()
+  "Interactive auto-lock defers until Emacs user idle reaches `lispm-auth-auto-lock-user-idle'."
+  (let ((lispm-auth--unlocked t)
+        (lispm-auth--data-key (make-string 64 ?d))
+        (lispm-auth--last-use (time-subtract (current-time) (seconds-to-time 600)))
+        (lispm-auth--lock-timer nil)
+        (lispm-auth--auto-lock-notify-timer nil)
+        (lispm-auth-auto-lock 5)
+        (lispm-auth-auto-lock-user-idle 60)
+        (noninteractive nil)
+        (idle-value nil)
+        (scheduled nil)
+        (lock-fired 0)
+        (auto-lock-fired 0))
+    (unwind-protect
+        (let ((lispm-auth-lock-hook
+               (list (lambda () (setq lock-fired (1+ lock-fired)))))
+              (lispm-auth-auto-lock-hook
+               (list (lambda () (setq auto-lock-fired (1+ auto-lock-fired)))))
+              (orig-run-with-timer (symbol-function 'run-with-timer)))
+          (cl-letf (((symbol-function 'current-idle-time)
+                     (lambda () idle-value))
+                    ((symbol-function 'run-with-timer)
+                     (lambda (secs repeat fn &rest args)
+                       (push secs scheduled)
+                       (apply orig-run-with-timer secs repeat fn args))))
+            ;; Active keystroke (`current-idle-time' => nil): defer full 60s.
+            (lispm-auth--auto-lock)
+            (should-not (lispm-auth-locked-p))
+            (should (= lock-fired 0))
+            (should (= auto-lock-fired 0))
+            (should (timerp lispm-auth--lock-timer))
+            (should (= (car scheduled) 60.0))
+            ;; Passive mode-line / existence probe while user is still active (15s idle)
+            ;; must also defer rather than locking mid-keystroke.
+            (setq idle-value (seconds-to-time 15))
+            (lispm-auth--lock-if-stale)
+            (should-not (lispm-auth-locked-p))
+            (lispm-auth--auto-lock)
+            (should-not (lispm-auth-locked-p))
+            (should (= (car scheduled) 45.0))
+            ;; Once user idle reaches the 60s threshold, auto-lock fires immediately.
+            (setq idle-value (seconds-to-time 60))
+            (lispm-auth--auto-lock)
+            (should (lispm-auth-locked-p))
+            (should-not lispm-auth--data-key)
+            (should (= lock-fired 1))
+            (should (= auto-lock-fired 1))
+            ;; Setting `lispm-auth-auto-lock-user-idle' to 0 or nil disables deferral.
+            (setq lispm-auth--unlocked t
+                  lispm-auth--data-key (make-string 64 ?e)
+                  lispm-auth--last-use (time-subtract (current-time) (seconds-to-time 600))
+                  idle-value nil
+                  lispm-auth-auto-lock-user-idle 0)
+            (lispm-auth--auto-lock)
+            (should (lispm-auth-locked-p))
+            (should (= lock-fired 2))
+            (should (= auto-lock-fired 2))))
+      (lispm-auth-lock)
+      (lispm-auth--cancel-auto-lock-notify-timer))))
 
 (provide 'lispm-auth-test)
 ;;; lispm-auth-test.el ends here
