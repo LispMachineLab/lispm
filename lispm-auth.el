@@ -4,7 +4,7 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm-auth
-;; Version: 0.2.10
+;; Version: 0.2.11
 ;; Package-Requires: ((emacs "30.1"))
 ;; Keywords: tools, data
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
@@ -87,12 +87,16 @@
 ;;   (lispm-auth-locked-p)                whether the store is locked now
 ;;   (lispm-auth-change-password NEW)     change it for the store it opens
 ;;   (lispm-auth-lock)                    lock it now, forgetting the key
+;;   (lispm-auth-reset-store)             delete the store after two confirmations
 ;;
 ;; `lispm-auth-auto-lock' is how many minutes an open store may go unused
 ;; before it locks itself: 5, 15, 30, 60, 240 or 1440, or nil for never.
+;; `lispm-auth-auto-lock-user-idle' defers that automatic lock while you
+;; are actively typing in an interactive Emacs session.
 ;;
-;; A password that is forgotten cannot be recovered: the keys it kept
-;; are lost with it, and are entered again.
+;; A password that is forgotten cannot be recovered: `lispm-auth-reset-store'
+;; (or `C-r' on the unlock page) deletes the encrypted secrets after double
+;; confirmation so a new password and fresh keys may be entered.
 
 ;;; Code:
 
@@ -172,6 +176,16 @@ again; nil never locks the store by itself."
                  (const :tag "4 hours" 240)
                  (const :tag "24 hours" 1440)
                  (const :tag "Never" nil))
+  :group 'lispm-auth)
+
+(defcustom lispm-auth-auto-lock-user-idle 60
+  "Seconds of Emacs user inactivity required before auto-locking.
+When `lispm-auth-auto-lock' expires in an interactive Emacs session while
+you are actively typing or using Emacs, locking is deferred until
+`current-idle-time' reaches at least this many seconds.  0 or nil
+disables user-idle deferral."
+  :type '(choice (integer :tag "Seconds")
+                 (const :tag "Immediate" nil))
   :group 'lispm-auth)
 
 (defconst lispm-auth-always-required '(lispm)
@@ -297,16 +311,20 @@ The logo is shown on a graphical display only."
   :group 'lispm-auth)
 
 
+(defun lispm-auth-native-directory ()
+  "Return the directory holding LispM Auth's native encrypted store."
+  (expand-file-name "native/" lispm-auth-directory))
+
 (defun lispm-auth-key-file ()
   "Return the file the store's data key is wrapped in.
 The key is 32 random bytes, encrypted with the password's key; the
 secrets are encrypted with it, each in a file under
 `lispm-auth--secrets-directory'."
-  (expand-file-name "native/key" lispm-auth-directory))
+  (expand-file-name "key" (lispm-auth-native-directory)))
 
 (defun lispm-auth--secrets-directory ()
   "Return the directory the store keeps its secrets in, one file each."
-  (expand-file-name "native/items/" lispm-auth-directory))
+  (expand-file-name "items/" (lispm-auth-native-directory)))
 
 (defun lispm-auth-apps-file ()
   "Return the file LispM Auth keeps its applications' declarations in."
@@ -323,7 +341,7 @@ Even an incomplete store or dangling symlink must not be overwritten."
 (defun lispm-auth-store-exists-p ()
   "Return non-nil when a store, including an unsupported old one, exists.
 Older stores count so that creating a new store cannot hide their secrets."
-  (let ((native (expand-file-name "native" lispm-auth-directory)))
+  (let ((native (directory-file-name (lispm-auth-native-directory))))
     (or (file-exists-p native) (file-symlink-p native)
         (lispm-auth--legacy-store-p))))
 
@@ -459,9 +477,36 @@ key.  nil while the store is locked, and no secret is read then.")
 (defvar lispm-auth-auto-lock-hook nil
   "Normal hook run after `lispm-auth--auto-lock' locks an expired store.")
 
+(defvar lispm-auth-reset-hook nil
+  "Normal hook run after `lispm-auth-reset-store' deletes the native store.")
+
+(defvar lispm-auth-confirm-reset-function #'lispm-auth--confirm-reset
+  "Function confirming that the user wants to reset LispM Auth's store.
+Called with no arguments by `lispm-auth-reset-store' when its CONFIRM
+argument is nil; returns non-nil only when the user confirmed deleting
+all encrypted secrets in the store.  Tests or hosts may replace it.")
+
 (defun lispm-auth--auto-lock-seconds ()
   "Return how long the store may stay unused, in seconds, or nil."
   (and lispm-auth-auto-lock (* 60 lispm-auth-auto-lock)))
+
+(defun lispm-auth--user-idle-deferral-enabled-p ()
+  "Return non-nil when interactive user-idle auto-lock deferral is active."
+  (and (not noninteractive)
+       (numberp lispm-auth-auto-lock-user-idle)
+       (> lispm-auth-auto-lock-user-idle 0)))
+
+(defun lispm-auth--user-idle-seconds ()
+  "Return seconds since the last interactive user input event."
+  (let ((idle (current-idle-time)))
+    (if idle (float-time idle) 0.0)))
+
+(defun lispm-auth--auto-lock-defer-seconds ()
+  "Return seconds to defer auto-lock while the user is active, or nil."
+  (when (lispm-auth--user-idle-deferral-enabled-p)
+    (let ((remaining (- lispm-auth-auto-lock-user-idle
+                        (lispm-auth--user-idle-seconds))))
+      (and (> remaining 0) remaining))))
 
 (defun lispm-auth--cancel-lock-timer ()
   "Stop the timer that would lock the store."
@@ -499,11 +544,18 @@ key.  nil while the store is locked, and no secret is read then.")
 (defun lispm-auth--auto-lock ()
   "Lock the store when `lispm-auth-auto-lock' has run out."
   (when lispm-auth--unlocked
-    (if (lispm-auth--expired-p)
-        (progn (lispm-auth-lock)
-               (message "LispM Auth: the store is locked again")
-               (run-hooks 'lispm-auth-auto-lock-hook))
-      (lispm-auth--reschedule-auto-lock))))
+    (cond
+     ((not (lispm-auth--expired-p))
+      (lispm-auth--reschedule-auto-lock))
+     ((when-let* ((defer (lispm-auth--auto-lock-defer-seconds)))
+        (lispm-auth--cancel-lock-timer)
+        (setq lispm-auth--lock-timer
+              (run-with-timer defer nil #'lispm-auth--auto-lock))
+        t))
+     (t
+      (lispm-auth-lock)
+      (message "LispM Auth: the store is locked again")
+      (run-hooks 'lispm-auth-auto-lock-hook)))))
 
 (defun lispm-auth--reschedule-auto-lock ()
   "Schedule the lock according to the time remaining since last use."
@@ -513,8 +565,11 @@ key.  nil while the store is locked, and no secret is read then.")
               (lispm-auth--last-use))
     (let ((remaining (- seconds (float-time (time-since lispm-auth--last-use)))))
       (if (<= remaining 0)
-          (progn (lispm-auth-lock)
-                 (run-hooks 'lispm-auth-auto-lock-hook))
+          (if-let* ((defer (lispm-auth--auto-lock-defer-seconds)))
+              (setq lispm-auth--lock-timer
+                    (run-with-timer defer nil #'lispm-auth--auto-lock))
+            (lispm-auth-lock)
+            (run-hooks 'lispm-auth-auto-lock-hook))
         (setq lispm-auth--lock-timer
               (run-with-timer remaining nil #'lispm-auth--auto-lock))))))
 
@@ -535,12 +590,16 @@ key.  nil while the store is locked, and no secret is read then.")
 (defun lispm-auth--lock-if-stale ()
   "Lock the store when its time ran out while Emacs was busy or asleep."
   (when (and lispm-auth--unlocked (lispm-auth--expired-p))
-    (lispm-auth-lock)
-    ;; Defer hooks to a 0s timer so callers inside `redisplay_internal'
-    ;; (such as mode-line evaluators) never launch a modal lock screen reentrantly.
-    (unless (timerp lispm-auth--auto-lock-notify-timer)
-      (setq lispm-auth--auto-lock-notify-timer
-            (run-at-time 0 nil #'lispm-auth--notify-auto-lock)))))
+    (if-let* ((defer (lispm-auth--auto-lock-defer-seconds)))
+        (unless (timerp lispm-auth--lock-timer)
+          (setq lispm-auth--lock-timer
+                (run-with-timer defer nil #'lispm-auth--auto-lock)))
+      (lispm-auth-lock)
+      ;; Defer hooks to a 0s timer so callers inside `redisplay_internal'
+      ;; (such as mode-line evaluators) never launch a modal lock screen reentrantly.
+      (unless (timerp lispm-auth--auto-lock-notify-timer)
+        (setq lispm-auth--auto-lock-notify-timer
+              (run-at-time 0 nil #'lispm-auth--notify-auto-lock))))))
 
 (defun lispm-auth-locked-p ()
   "Return non-nil when the store is locked."
@@ -561,6 +620,54 @@ The store's files are not touched; the next use asks for the password."
           lispm-auth--last-use nil)
     (when was-unlocked
       (run-hooks 'lispm-auth-lock-hook))))
+
+(defun lispm-auth--confirm-reset ()
+  "Ask twice before permanently deleting LispM Auth's encrypted secrets.
+Return non-nil only when the user answers `yes' and types `RESET'."
+  (condition-case nil
+      (let ((inhibit-message nil))
+        (and (yes-or-no-p
+              (concat (lispm-auth--tr
+                       "Permanently delete all encrypted API keys and secrets in LispM Auth (conversations and files are untouched; keys must be entered again)?")
+                      " "))
+             (equal (read-string
+                     (concat (lispm-auth--tr
+                              "Type RESET to confirm deleting all LispM Auth secrets:")
+                             " "))
+                    "RESET")))
+    (quit nil)))
+
+(defun lispm-auth--delete-native-store ()
+  "Remove LispM Auth's native store directory, if present."
+  (let ((file-name-handler-alist nil)
+        (entry (directory-file-name (lispm-auth-native-directory))))
+    (cond ((or (file-symlink-p entry)
+               (and (file-exists-p entry) (not (file-directory-p entry))))
+           (delete-file entry))
+          ((file-directory-p entry)
+           (delete-directory entry t)))))
+
+(defun lispm-auth-reset-store (&optional confirm)
+  "Permanently delete LispM Auth's native store so a new password may be set.
+Conversations, files and `lispm-auth-apps-file' are left untouched, while
+all encrypted API keys and secrets in `lispm-auth-native-directory' are
+erased and must be entered again.  Legacy OpenPGP stores are never touched.
+When CONFIRM is nil (including interactively), ask twice via
+`lispm-auth-confirm-reset-function'.  Run `lispm-auth-reset-hook' after
+resetting, and return t when reset or nil when cancelled."
+  (interactive)
+  (when (lispm-auth--legacy-store-p)
+    (signal 'lispm-auth-error
+            '("Unsupported legacy OpenPGP store; automatic migration is not supported. Existing files were left unchanged")))
+  (if (not (or confirm (funcall lispm-auth-confirm-reset-function)))
+      (progn
+        (message "%s" (lispm-auth--tr "LispM Auth: store reset cancelled."))
+        nil)
+    (lispm-auth-lock)
+    (lispm-auth--delete-native-store)
+    (run-hooks 'lispm-auth-reset-hook)
+    (message "%s" (lispm-auth--tr "LispM Auth: the secret store has been reset."))
+    t))
 
 (add-hook 'suspend-resume-hook #'lispm-auth--lock-if-stale)
 
@@ -848,13 +955,29 @@ along that way it is, from 0 to 1."
                   (_ (lispm-auth--tr "Return opens the store.")))
                 'face 'lispm-auth-page-hint)))
 
+(defun lispm-auth--page-resettable-p (page)
+  "Return non-nil when PAGE offers `C-r' to reset the store."
+  (if (plist-member page :reset)
+      (and (plist-get page :reset) t)
+    (and (plist-get page :change) t)))
+
+(defun lispm-auth--page-footer-items (page)
+  "Return the key-hint strings PAGE shows at its foot."
+  (delq nil
+        (list (lispm-auth--tr "Return confirms")
+              (lispm-auth--tr "Esc cancels")
+              (and (plist-get page :change)
+                   (lispm-auth--tr "C-p changes the password"))
+              (and (lispm-auth--page-resettable-p page)
+                   (lispm-auth--tr "C-r resets the store")))))
+
 (defun lispm-auth--page-footer (page)
   "Return the line of keys PAGE answers to, at its foot."
-  (concat (lispm-auth--tr "Return confirms")
-          "        "
-          (lispm-auth--tr "Esc cancels")
-          (when (plist-get page :change)
-            (concat "        " (lispm-auth--tr "C-p changes the password")))))
+  (let* ((items (lispm-auth--page-footer-items page))
+         (separator (if (and (not (display-graphic-p)) (> (length items) 2))
+                        "  "
+                      "      ")))
+    (string-join items separator)))
 
 
 (defun lispm-auth--page-lines (page)
@@ -1158,6 +1281,41 @@ is larger than the frame's own still centre on the screen's middle."
               :font-size (max 11 (- height 4))
               :fill color)))
 
+(defun lispm-auth--window-draw-footer (svg palette page cx cy cw ch)
+  "Draw PAGE's bottom rule, action buttons, and key hints onto SVG."
+  (let* ((margin lispm-auth--window-margin)
+         (field-width (- cw (* 2 margin)))
+         (text (or (plist-get palette :text) "#000000"))
+         (muted (or (plist-get palette :muted) "#777777"))
+         (list-face (if (facep 'lispm-ui-list) 'lispm-ui-list 'default))
+         (small-face (if (facep 'lispm-ui-small) 'lispm-ui-small 'default)))
+    (lispm-auth--svg-fill svg (+ cx margin) (- (+ cy ch) 40) field-width 1
+                          (lispm-auth--window-grey palette #xB4))
+    (lispm-auth--svg-fill svg (+ cx margin) (- (+ cy ch) 39) field-width 1
+                          (lispm-auth--window-grey palette #xFF))
+    (pcase-let* ((buttons (lispm-auth--window-buttons cx cw cy ch))
+                 (button-y (plist-get buttons :y))
+                 (`(,cancel-x ,cancel-w ,cancel-label) (plist-get buttons :cancel))
+                 (`(,confirm-x ,confirm-w ,confirm-label) (plist-get buttons :confirm))
+                 (change (and (plist-get page :change)
+                              (lispm-auth--tr "C-p changes the password")))
+                 (reset (and (lispm-auth--page-resettable-p page)
+                             (lispm-auth--tr "C-r resets the store"))))
+      (if (fboundp 'lispm-ui-svg-push-button)
+          (progn
+            (lispm-ui-svg-push-button svg cancel-x button-y palette cancel-label cancel-w)
+            (lispm-ui-svg-push-button svg confirm-x button-y palette confirm-label confirm-w))
+        (svg-rectangle svg cancel-x button-y cancel-w 20 :rx 3 :fill "#DDDDDD" :stroke "#000000")
+        (lispm-auth--window-svg-text svg cancel-label (+ cancel-x 14) (+ button-y 2) 16 text list-face)
+        (svg-rectangle svg confirm-x button-y confirm-w 20 :rx 3 :fill "#DDDDDD" :stroke "#000000")
+        (lispm-auth--window-svg-text svg confirm-label (+ confirm-x 14) (+ button-y 2) 16 text list-face))
+      (cond
+       ((and change reset)
+        (lispm-auth--window-svg-text svg change (+ cx margin) (- button-y 5) 14 muted small-face)
+        (lispm-auth--window-svg-text svg reset (+ cx margin) (+ button-y 9) 14 muted small-face))
+       ((or change reset)
+        (lispm-auth--window-svg-text svg (or change reset) (+ cx margin) button-y 16 muted small-face))))))
+
 (defun lispm-auth--window-svg (width height page palette)
   "Return an SVG WIDTH by HEIGHT pixels of PAGE as a Platinum window."
   (ignore-errors (require 'lispm-ui nil t))
@@ -1172,7 +1330,6 @@ is larger than the frame's own still centre on the screen's middle."
          (title-h (or (bound-and-true-p lispm-ui-title-bar-height) 21))
          (title-face (if (facep 'lispm-ui-title) 'lispm-ui-title 'bold))
          (list-face (if (facep 'lispm-ui-list) 'lispm-ui-list 'default))
-         (small-face (if (facep 'lispm-ui-small) 'lispm-ui-small 'default))
          (title (propertize (lispm-auth--window-title page) 'face title-face)))
     (lispm-auth--svg-fill svg 0 0 width height
                           (if (or (> width w) (> height h))
@@ -1235,26 +1392,7 @@ is larger than the frame's own still centre on the screen's middle."
           (dolist (line ans-lines)
             (lispm-auth--window-svg-text svg line (+ cx margin) top 16 color list-face)
             (setq top (+ top 16)))))
-      (lispm-auth--svg-fill svg (+ cx margin) (- (+ cy ch) 40) field-width 1
-                            (lispm-auth--window-grey palette #xB4))
-      (lispm-auth--svg-fill svg (+ cx margin) (- (+ cy ch) 39) field-width 1
-                            (lispm-auth--window-grey palette #xFF))
-      (pcase-let* ((buttons (lispm-auth--window-buttons cx cw cy ch))
-                   (button-y (plist-get buttons :y))
-                   (`(,cancel-x ,cancel-w ,cancel-label) (plist-get buttons :cancel))
-                   (`(,confirm-x ,confirm-w ,confirm-label) (plist-get buttons :confirm))
-                   (change (and (plist-get page :change)
-                                (lispm-auth--tr "C-p changes the password"))))
-        (if (fboundp 'lispm-ui-svg-push-button)
-            (progn
-              (lispm-ui-svg-push-button svg cancel-x button-y palette cancel-label cancel-w)
-              (lispm-ui-svg-push-button svg confirm-x button-y palette confirm-label confirm-w))
-          (svg-rectangle svg cancel-x button-y cancel-w 20 :rx 3 :fill "#DDDDDD" :stroke "#000000")
-          (lispm-auth--window-svg-text svg cancel-label (+ cancel-x 14) (+ button-y 2) 16 text list-face)
-          (svg-rectangle svg confirm-x button-y confirm-w 20 :rx 3 :fill "#DDDDDD" :stroke "#000000")
-          (lispm-auth--window-svg-text svg confirm-label (+ confirm-x 14) (+ button-y 2) 16 text list-face))
-        (when change
-          (lispm-auth--window-svg-text svg change (+ cx margin) button-y 16 muted small-face)))
+      (lispm-auth--window-draw-footer svg palette page cx cy cw ch)
       svg)))
 
 (defun lispm-auth--window-page-event (_page event)
@@ -1727,11 +1865,18 @@ stead.  Nothing is drawn where a display cannot show the logo."
         (eql event ?\C-g) (eql event 27))
     (setf (plist-get page :result) nil
           (plist-get page :done) t))
-   ((and (eq event ?\C-p) (plist-get page :change))
+   ((and (or (eq event 'change) (eql event ?\C-p))
+         (plist-get page :change))
     ;; The page asks for the password the store has; C-p says it is that
     ;; password the user wants to replace, and the change asks for the old
     ;; one and then for a new one twice.
     (setf (plist-get page :result) 'change
+          (plist-get page :done) t))
+   ((and (or (eq event 'reset) (eql event ?\C-r))
+         (lispm-auth--page-resettable-p page))
+    ;; C-r offers recovery when the password is forgotten: double-confirmed
+    ;; store reset followed immediately by setting a new password.
+    (setf (plist-get page :result) 'reset
           (plist-get page :done) t))
    ((or (eq event 'backspace) (eq event 'delete)
         (eql event ?\d) (eql event ?\C-h))
@@ -1758,11 +1903,14 @@ stead.  Nothing is drawn where a display cannot show the logo."
                     :stage (cond (confirm 'new)
                                  (lispm-auth--changing 'current)
                                  (t 'single))
-                    ;; Changing it is offered only where a password is
-                    ;; already set, and not again while it is being changed.
+                    ;; Changing or resetting is offered only where a password
+                    ;; is already set, and not again while it is being changed.
                     :change (and (not confirm)
                                  (not lispm-auth--changing)
                                  (lispm-auth-store-exists-p))
+                    :reset (and (not confirm)
+                                (not lispm-auth--changing)
+                                (lispm-auth-store-exists-p))
                     :password ""
                     :first nil
                     :result nil
@@ -2243,7 +2391,8 @@ Checks without decrypting the ciphertext or extending the auto-lock timer."
            (signal 'lispm-auth-error
                    '("Unsupported legacy OpenPGP store; automatic migration is not supported. Existing files were left unchanged")))
           ((lispm-auth-store-exists-p)
-           (signal 'lispm-auth-error '("Incomplete native store: wrapped key is missing"))))))
+           (signal 'lispm-auth-error
+                   '("Incomplete native store: wrapped key is missing; run M-x lispm-auth-reset-store to reset the store"))))))
 
 (defun lispm-auth--open (password)
   "Return the store's data key, unwrapped with PASSWORD.
@@ -2281,11 +2430,12 @@ Unsupported old stores are never migrated or overwritten."
 
 (defun lispm-auth--unlock-file ()
   "Ask for the store's password until it opens; return non-nil when it does.
-The page also offers to change the password; that asks for the old one,
-then for a new one twice, and wraps the data key with the new one."
+The page also offers `C-p' to change the password and `C-r' to reset a
+forgotten store after double confirmation and set a fresh password."
   (let ((attempt 0)
         (cancelled nil)
         (changing nil)
+        (resetting nil)
         (wrong nil)
         (done nil)
         (password nil)
@@ -2298,6 +2448,11 @@ then for a new one twice, and wraps the data key with the new one."
        ((eq password 'change)
         (setq changing t
               done t))
+       ((eq password 'reset)
+        (if (lispm-auth-reset-store)
+            (setq resetting t
+                  done t)
+          (setq lispm-auth-password-message nil)))
        ((or (null password) (string-empty-p password))
         (setq cancelled t))
        (t
@@ -2312,6 +2467,8 @@ then for a new one twice, and wraps the data key with the new one."
                    (lispm-auth--tr "Wrong password.  Try again (%d of %d)."
                                    attempt lispm-auth-password-attempts))))))))
     (cond
+     (resetting
+      (lispm-auth--create))
      (changing
       ;; It asks for the old password first, then for the new one twice;
       ;; no password opens the store, and the start goes on as cancelled.
@@ -2420,7 +2577,7 @@ the password is only tried against it."
                                  "LispM password: "))))
         (cond
          ((or (null password) (string-empty-p password)
-              (eq password 'change))
+              (memq password '(change reset)))
           (setq attempt lispm-auth-password-attempts))
          (t
           (condition-case nil
