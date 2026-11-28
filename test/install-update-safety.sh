@@ -242,3 +242,41 @@ fixture_update >"$fixture_home/run.log" 2>&1 || { cat "$fixture_home/run.log" >&
 test_emacs=$saved_emacs
 assert_head "$desktop_new"
 printf 'PASS fresh install still fetches before its Emacs is installed\n'
+
+# Verify check_tools times out instead of looping forever when CLT is missing,
+# and fetch_project surfaces git clone stderr instead of swallowing it.
+mock_bin=$test_root/mock-bin
+mkdir -p "$mock_bin"
+cat >"$mock_bin/xcode-select" <<'EOF'
+#!/bin/sh
+exit 1
+EOF
+chmod +x "$mock_bin/xcode-select"
+# shellcheck disable=SC1091
+if (
+  PATH="$mock_bin:$PATH"
+  LISPM_XCODE_TIMEOUT=0
+  export PATH LISPM_XCODE_TIMEOUT
+  . "$test_root/functions.sh"
+  check_tools
+) >"$test_root/xcode-timeout.log" 2>&1; then
+  printf 'check_tools unexpectedly succeeded without CLT\n' >&2
+  exit 1
+fi
+grep -q 'timed out waiting' "$test_root/xcode-timeout.log"
+printf 'PASS check_tools enforces timeout when Command Line Tools never arrive\n'
+
+# shellcheck disable=SC1091
+if (
+  LISPM_HOME=$test_root/bad-clone
+  mkdir -p "$LISPM_HOME"
+  LISPM_GITHUB_URL="file://$test_root/does-not-exist"
+  export LISPM_HOME LISPM_GITHUB_URL
+  . "$test_root/functions.sh"
+  fetch_project missing-repo
+) >"$test_root/clone-err.log" 2>&1; then
+  printf 'fetch_project unexpectedly succeeded on missing repo\n' >&2
+  exit 1
+fi
+grep -q 'could not clone missing-repo:' "$test_root/clone-err.log"
+printf 'PASS fetch_project surfaces git clone stderr and honors LISPM_GITHUB_URL\n'

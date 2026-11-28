@@ -103,7 +103,12 @@ ubuntu24.04-arm64 1d5919fe1ccecdc5755b8c89e7015b23aa5caad7e255a44367325e0ba6288b
 '
 LINUX_EMACS=/opt/lispm/emacs/bin/emacs
 
-REPOSITORIES=https://github.com/LispMachineLab
+LISPM_GITHUB_URL=${LISPM_GITHUB_URL:-https://github.com}
+LISPM_GITHUB_URL=${LISPM_GITHUB_URL%/}
+REPOSITORIES=$LISPM_GITHUB_URL/LispMachineLab
+GIT_HTTP_LOW_SPEED_LIMIT=${GIT_HTTP_LOW_SPEED_LIMIT:-1024}
+GIT_HTTP_LOW_SPEED_TIME=${GIT_HTTP_LOW_SPEED_TIME:-60}
+export GIT_HTTP_LOW_SPEED_LIMIT GIT_HTTP_LOW_SPEED_TIME
 APP_ID=org.lispmachinelab.lispm
 LSREGISTER=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
@@ -207,8 +212,14 @@ check_tools() {
     say "Installing Apple's command line tools"
     note "Click Install in the window that opens; this goes on once they are in."
     xcode-select --install >/dev/null 2>&1 || true
+    waited=0
+    max_wait=${LISPM_XCODE_TIMEOUT:-900}
     until xcode-select -p >/dev/null 2>&1; do
+      if [ "$waited" -ge "$max_wait" ]; then
+        fail "timed out waiting for Apple's command line tools; finish installing with xcode-select --install, then run this again"
+      fi
       sleep 5
+      waited=$((waited + 5))
     done
   fi
   git --version >/dev/null 2>&1 || fail "git does not run; reinstall the command line tools with xcode-select --install"
@@ -351,12 +362,24 @@ fetch_project() {
   elif [ -e "$dir" ]; then
     fail "$dir is in the way: move it, then run this again"
   elif [ -z "$release" ]; then
-    git clone -q --depth 1 "$REPOSITORIES/$1.git" "$dir"
+    err_file=$(mktemp "${TMPDIR:-/tmp}/lispm-git.XXXXXX")
+    if ! git clone -q --depth 1 "$REPOSITORIES/$1.git" "$dir" 2>"$err_file"; then
+      err=$(cat "$err_file" 2>/dev/null || true)
+      rm -f "$err_file"
+      fail "could not clone $1${err:+: $err}"
+    fi
+    rm -f "$err_file"
   else
     # The release, as main following origin's main, as Software Update
     # needs it; the commits since are fetched down to the release before
     # it only.
-    git clone -q --depth 1 --branch "$release" "$REPOSITORIES/$1.git" "$dir" 2>/dev/null
+    err_file=$(mktemp "${TMPDIR:-/tmp}/lispm-git.XXXXXX")
+    if ! git clone -q --depth 1 --branch "$release" "$REPOSITORIES/$1.git" "$dir" 2>"$err_file"; then
+      err=$(cat "$err_file" 2>/dev/null || true)
+      rm -f "$err_file"
+      fail "could not clone $1 ($release)${err:+: $err}"
+    fi
+    rm -f "$err_file"
     git -C "$dir" remote set-branches origin main
     fetch_branch "$1" "$dir"
     git -C "$dir" checkout -q -B main
@@ -535,7 +558,7 @@ fetch_emacs() {
   if [ -s "$part" ]; then
     note "Going on with the download begun before, at $(($(file_size "$part") / 1000000)) MB."
   fi
-  download "https://github.com/jimeh/emacs-builds/releases/download/$EMACS_RELEASE/$wanted.dmg" "$part" ||
+  download "$LISPM_GITHUB_URL/jimeh/emacs-builds/releases/download/$EMACS_RELEASE/$wanted.dmg" "$part" ||
     fail "Emacs could not be downloaded; run this again to go on from where it stopped"
   if [ "$(sha256 "$part")" != "$EMACS_SHA256" ]; then
     rm -f "$part"

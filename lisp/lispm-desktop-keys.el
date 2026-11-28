@@ -57,19 +57,30 @@
     ("xu" . lispm-browser-open-url-at-point))
   "Key suffixes bound under the evil leader key, paired with their commands.")
 
+(defvar lispm-desktop-leader-map
+  (let ((map (make-sparse-keymap)))
+    (pcase-dolist (`(,suffix . ,command) lispm-desktop-leader-bindings)
+      (define-key map (kbd suffix) command))
+    map)
+  "Prefix keymap populated from `lispm-desktop-leader-bindings'.")
+
 (defun lispm-desktop-setup-keymapping ()
   "Set up basic keybindings."
   (with-eval-after-load 'evil
     (evil-set-leader '(normal visual motion) (kbd "SPC"))
     (dolist (binding lispm-desktop-leader-bindings)
       (evil-define-key '(normal visual motion) 'global
-        (kbd (concat "<leader>" (car binding))) (cdr binding))))
+        (kbd (concat "<leader>" (car binding))) (cdr binding)))
+    (evil-define-key '(normal visual motion emacs insert) 'global
+      (kbd "M-SPC") lispm-desktop-leader-map))
   (defalias 'yes-or-no-p 'y-or-n-p)
   (global-set-key (kbd "C-<tab>") 'other-window)
   (global-set-key (kbd "C-x C-b") 'consult-buffer)
-  ;; C-x RET and C-x C-m are the same key sequence; bind it once.
-  (global-set-key (kbd "C-x RET") #'toggle-frame-fullscreen)
-  (lispm-desktop-bind-clipboard-keys global-map)
+  (when (eq (lookup-key global-map (kbd "C-x RET")) #'toggle-frame-fullscreen)
+    (define-key global-map (kbd "C-x RET") mule-keymap))
+  (global-set-key (kbd "<f11>") #'toggle-frame-fullscreen)
+  (global-set-key (kbd "C-c F") #'toggle-frame-fullscreen)
+  (lispm-desktop-bind-global-clipboard-keys global-map)
   (lispm-desktop-setup-meta-key-issue))
 
 

@@ -4,7 +4,7 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm-desktop
-;; Version: 0.27.1
+;; Version: 0.28.0
 ;; Package-Requires: ((emacs "30.1") (avy "0") (cape "0") (consult "0")
 ;;                    (corfu "0") (dirvish "0") (dracula-theme "0")
 ;;                    (eat "0") (embark "0") (embark-consult "0")
@@ -187,7 +187,11 @@
 
 (defvar nerd-icons-font-family)
 (declare-function nerd-icons-install-fonts "nerd-icons" (&optional pfx))
+(declare-function server-running-p "server" (&optional name))
+(declare-function server-start "server" (&optional leave-dead inhibit-prompt))
 (declare-function lispm-desktop-installer-screen-fail "lispm-desktop-installer-screen" (stage))
+(declare-function lispm-desktop-installer-screen-locked
+                  "lispm-desktop-installer-screen" (&optional retry-fn reset-fn))
 
 (defvar lispm-desktop-setup--in-progress nil
   "Non-nil while `lispm-desktop-setup' is running.")
@@ -382,6 +386,30 @@ are set up as there; then the first frame becomes the terminal, see
   (add-hook 'window-setup-hook #'lispm-desktop-start-as--open-terminal)
   (lispm-desktop-assistant-progress 3 3 "Synchronous setup finished"))
 
+(defun lispm-desktop--clear-startup-hooks ()
+  "Remove deferred `window-setup-hook' functions after an aborted setup."
+  (dolist (fn '(lispm-desktop-activate
+                lispm-desktop--show-startup-view
+                lispm-desktop-start-as--open-terminal
+                lispm-desktop-setup-exwm
+                lispm-desktop-startup--after-start
+                lispm-desktop-strip-show
+                lispm-desktop-guide-first-time
+                lispm-desktop-platinum-sync-menu-bar
+                lispm-desktop-standalone--hide-at-start))
+    (remove-hook 'window-setup-hook fn)))
+
+(defun lispm-desktop--retry-setup ()
+  "Retry `lispm-desktop-setup' after interactive unlock or store reset."
+  (when (and (lispm-desktop-setup) after-init-time)
+    (when (and (stringp lispm-desktop-user-file)
+               (file-exists-p lispm-desktop-user-file))
+      (load lispm-desktop-user-file nil t))
+    (require 'server)
+    (unless (server-running-p)
+      (server-start))
+    (run-hooks 'window-setup-hook)))
+
 (defun lispm-desktop-setup ()
   "Set Emacs up as lispm-desktop: as the desktop, or as LispM's terminal
 when LispM starts as that, see `lispm-desktop-start-as'."
@@ -390,6 +418,7 @@ when LispM starts as that, see `lispm-desktop-start-as'."
         (previously-set-up lispm-desktop--set-up)
         (lispm-desktop-setup--in-progress t)
         (completed nil)
+        (locked nil)
         (failure nil))
     ;; The first start's page stays up while LispM is set up, and goes
     ;; however that ends.
@@ -405,24 +434,33 @@ when LispM starts as that, see `lispm-desktop-start-as'."
                   (lispm-desktop--setup-terminal)
                 (lispm-desktop--setup-desktop first))
               (setq completed t))
+          (lispm-desktop-auth-cancelled
+           (if (or noninteractive (daemonp))
+               (signal (car err) (cdr err))
+             (setq locked t)))
           (error
            (if (or noninteractive (daemonp))
                (signal (car err) (cdr err))
-             (setq failure lispm-desktop-assistant--setup-stage))))
+             (setq failure (or lispm-desktop-assistant--setup-stage
+                               "Preparing installation")))))
       (unless completed
         (setq lispm-desktop--set-up previously-set-up)
-        (remove-hook 'window-setup-hook #'lispm-desktop-activate)
-        (remove-hook 'window-setup-hook #'lispm-desktop--show-startup-view)
-        (remove-hook 'window-setup-hook #'lispm-desktop-start-as--open-terminal))
+        (lispm-desktop--clear-startup-hooks))
       (advice-remove 'package-refresh-contents #'lispm-desktop-assistant--package-operation)
       (advice-remove 'package-install-from-archive #'lispm-desktop-assistant--package-operation)
       (when (and (bound-and-true-p lispm-desktop-deps--fast-install-active)
                  (fboundp 'lispm-desktop-deps-disable-fast-install))
         (lispm-desktop-deps-disable-fast-install))
       (lispm-desktop-assistant-close))
-    (when failure
+    (cond
+     (locked
       (require 'lispm-desktop-installer-screen)
-      (lispm-desktop-installer-screen-fail failure))
+      (lispm-desktop-installer-screen-locked
+       #'lispm-desktop--retry-setup
+       #'lispm-desktop-auth-reset-store))
+     (failure
+      (require 'lispm-desktop-installer-screen)
+      (lispm-desktop-installer-screen-fail failure)))
     completed))
 
 

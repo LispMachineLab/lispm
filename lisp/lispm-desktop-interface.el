@@ -351,7 +351,7 @@ terminal, the fonts, and neither splash screen nor bell."
   "Configure Eat terminals, Nerd Icons, and TRAMP."
   (use-package eat
     :commands (eat eat-project)
-    :bind ("C-c T" . eat-project)
+    :bind ("C-c E" . eat-project)
     :init
     (setq eat-enable-auto-line-mode nil
           eat-very-visible-cursor-type '(box nil nil)

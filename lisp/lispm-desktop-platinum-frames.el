@@ -251,12 +251,19 @@ tells whether the document is saved.  A list window shows its
     (concat (propertize " " 'display (lispm-desktop-platinum--strut 8))
             (lispm-desktop-platinum--placards placards))))
 
+(defun lispm-desktop-platinum--grow-box-visible-p (window)
+  "Return non-nil when WINDOW can resize from its bottom-right grow box."
+  (and (windowp window)
+       (lispm-desktop-platinum--movable-p (window-frame window))
+       (not (window-parameter window 'window-side))
+       (not (window-parameter window 'lispm-desktop-chrome))))
+
 (defun lispm-desktop-platinum-mode-line-right ()
   "The right of a window's bottom edge: the buffer's placards, see
 `lispm-desktop-platinum-state-placards', those that fit beside the left,
 see `lispm-desktop-platinum-fit-placards', and the grow box.  Only the
 active window shows the grow box, and only where the window can be
-resized; a side window cannot."
+resized; tiled and side windows cannot."
   (let* ((active (lispm-desktop-platinum--bottom-active-p))
          (gap (lispm-desktop-platinum--between-placards))
          (left (if (eq (car lispm-desktop-platinum--left-width) (selected-window))
@@ -270,9 +277,7 @@ resized; a side window cannot."
                    (- (window-pixel-width) left corner) gap))))
     (concat (lispm-desktop-platinum--placards parts)
             (propertize " " 'display `(space :width (,(lispm-desktop-px 6))))
-            (if (and active
-                     (not (window-parameter (selected-window) 'window-side))
-                     (not (window-parameter (selected-window) 'lispm-desktop-chrome)))
+            (if (and active (lispm-desktop-platinum--grow-box-visible-p (selected-window)))
                 (lispm-desktop-platinum--grow-box)
               (lispm-desktop-platinum-space (if (lispm-desktop-tty-p) 1 16)))
             (lispm-desktop-platinum-space (lispm-desktop-px 3)))))

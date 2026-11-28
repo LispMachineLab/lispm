@@ -24,4 +24,5 @@
   ("Colour from the Theme" . "Color from the Theme")
   ("Your Own Colour…" . "Your Own Color…")
   ("Licence" . "License")
-  ("Licence:" . "License:")))
+  ("Licence:" . "License:")
+  ("LispM Auth: store reset cancelled." . "LispM Auth: store reset canceled.")))

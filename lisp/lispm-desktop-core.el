@@ -408,11 +408,15 @@ more than a third of it, so a small terminal keeps room for the rest."
   (display-graphic-p))
 
 (defun lispm-desktop-tty-p (&optional frame)
-  "Return non-nil when FRAME, by default the selected one, is on a text terminal.
-Its chrome is then drawn in text, cells for pixels.  A batch Emacs has
+  "Return non-nil when FRAME, by default the selected one, uses text chrome.
+Its chrome is drawn in text, cells for pixels, on a text terminal or in
+an interactive Emacs built without SVG image support.  A batch Emacs has
 no display to draw on and is not one: what it draws, as for tests, is
 what a graphical display gets."
-  (and (not noninteractive) (not (display-graphic-p frame))))
+  (and (not noninteractive)
+       (or (not (display-graphic-p frame))
+           (and (fboundp 'image-type-available-p)
+                (not (image-type-available-p 'svg))))))
 
 (defun lispm-desktop-graphic-binding (command)
   "Return a key binding running COMMAND, but on a text terminal none.
@@ -602,6 +606,20 @@ With TERMINAL, bind the terminal's copy and paste keys too, see
   (pcase-dolist (`(,key . ,command) (append lispm-desktop-clipboard-keys
                                             (and terminal lispm-desktop-terminal-clipboard-keys)))
     (keymap-set map key command)))
+
+(defun lispm-desktop-bind-global-clipboard-keys (map)
+  "Bind global copy and paste shortcuts in MAP without clobbering `M-v'.
+In `emacs' editing style (or before a style is chosen), `M-v' remains
+`scroll-down-command' while `s-c' and `s-v' copy and paste; in `vim'
+editing style, `M-v' also pastes."
+  (keymap-set map "M-x" #'execute-extended-command)
+  (keymap-set map "M-c" #'lispm-desktop-copy-region)
+  (keymap-set map "s-c" #'lispm-desktop-copy-region)
+  (keymap-set map "s-v" #'lispm-desktop-paste)
+  (if (eq lispm-desktop-editing-style 'vim)
+      (keymap-set map "M-v" #'lispm-desktop-paste)
+    (when (eq (keymap-lookup map "M-v") #'lispm-desktop-paste)
+      (keymap-set map "M-v" #'scroll-down-command))))
 
 ;;;; Terminals
 

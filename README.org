@@ -11,9 +11,9 @@ code, the prefix is ~lispm-desktop-~.
 
 In the Agents sidebar, a folder's left triangle folds its sessions; clicking
 the folder opens the project's live agents through LispM Agent. Worktrees and
-subdirectories belong to their project. LispM Office supplies the pixel view
-when enabled; Agent supplies the default list when Office is absent. Desktop
-only places these views in the session area and handles sidebar hit regions.
+subdirectories belong to their project. LispM Agent and ~lispm-ui~ provide the
+built-in spatial Office pixel view alongside the session list; Desktop places
+these views in the session area and handles sidebar hit regions.
 
 * The LispM projects
 
@@ -24,12 +24,9 @@ only places these views in the session area and handles sidebar hit regions.
 
 The agents and the browser each stand on their own; LispM Desktop installs both at its first start.
 
-LispM Office is included as an optional App Store extension.  The distribution installer,
-or the first normal start from a checkout, installs it through the App Store.  Uninstalling
-it closes its Work views and keeps it removed across restarts and installer reruns; Get in
-the App Store installs it again.  ~lispm-desktop-store-default-items~ can be set to nil before
-setup to skip the defaults.  A failed first install remains available to retry in the Store,
-and is retried at the next start.
+The spatial Office pixel view is built directly into ~lispm-agent~ (~v0.23.0+~) and ~lispm-ui~
+rather than installed as a separate App Store item, so every project's Work view has the pixel
+office available out of the box without extra downloads.
 
 * Installation
 

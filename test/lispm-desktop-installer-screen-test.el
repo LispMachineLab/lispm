@@ -202,5 +202,29 @@
         (should (= 0 lispm-desktop-installer-screen--stage-packages))
         (should (= 1.0 (lispm-desktop-installer-screen--progress-fraction)))))))
 
+(ert-deftest lispm-desktop-installer-screen-test-locked-page-and-actions ()
+  "Locked startup screen renders unlock/reset actions without saying INSTALLATION STOPPED."
+  (lispm-desktop-installer-screen-test--isolated
+    (let ((retried 0)
+          (reset-called 0)
+          (lispm-desktop-installer-screen-language 'en))
+      (lispm-desktop-installer-screen-locked
+       (lambda () (setq retried (1+ retried)))
+       (lambda () (setq reset-called (1+ reset-called)) t))
+      (with-current-buffer (get-buffer lispm-desktop-installer-screen--buffer)
+        (should (string-search "LispM is locked" (buffer-string)))
+        (should-not (string-search "INSTALLATION STOPPED" (buffer-string)))
+        (should (eq (lookup-key (current-local-map) (kbd "RET"))
+                    #'lispm-desktop-installer-screen-retry))
+        (should (eq (lookup-key (current-local-map) (kbd "C-r"))
+                    #'lispm-desktop-installer-screen-reset-and-retry))
+        (should (eq (lookup-key (current-local-map) (kbd "q"))
+                    #'lispm-desktop-installer-screen-quit))
+        (lispm-desktop-installer-screen-reset-and-retry)
+        (should (= reset-called 1))
+        (should (= retried 1)))
+      (let ((lispm-desktop-installer-screen-language 'zh-Hans))
+        (should (equal (lispm-desktop-installer-screen--tr "LISPM IS LOCKED") "LispM 已锁定"))))))
+
 (provide 'lispm-desktop-installer-screen-test)
 ;;; lispm-desktop-installer-screen-test.el ends here

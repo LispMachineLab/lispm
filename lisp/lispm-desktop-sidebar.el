@@ -424,11 +424,11 @@ another project still opens in that project's workspace."
     (select-window (display-buffer buffer '(lispm-desktop-main-area-display-file)))
     buffer))
 
-(defconst lispm-desktop-sidebar-indent 18
+(defconst lispm-desktop-sidebar-indent 22
   "Pixels each level of a list is indented by, the width of a triangle and gap.")
 
-(defconst lispm-desktop-sidebar-triangle-width 12
-  "Pixels a disclosure triangle takes, see `lispm-ui-triangle'.")
+(defconst lispm-desktop-sidebar-triangle-width 18
+  "Pixels a disclosure triangle target takes, see `lispm-ui-triangle'.")
 
 (defvar-local lispm-desktop-sidebar--columns-width nil
   "The width in pixels the list's column headings were drawn for.")
@@ -466,12 +466,24 @@ Every part of a row carries a face of its own: a part without one would
 take the `button' face of the row, underline and all."
   (propertize " " 'display spec 'face 'lispm-ui-list))
 
+(defun lispm-desktop-sidebar--pad-triangle (triangle)
+  "Pad graphical TRIANGLE horizontally to `lispm-desktop-sidebar-triangle-width'."
+  (let ((pad (/ (max 0 (- lispm-desktop-sidebar-triangle-width 12)) 2))
+        (display (and (> (length triangle) 0) (get-text-property 0 'display triangle))))
+    (if (and (> pad 0) (consp display) (eq (car display) 'image)
+             (not (plist-member (cdr display) :margin)))
+        (let ((copy (copy-sequence triangle)))
+          (put-text-property 0 (length copy) 'display
+                             (append display (list :margin (cons pad 0))) copy)
+          copy)
+      triangle)))
+
 (defun lispm-desktop-sidebar--triangle-lead (triangle)
   "Return TRIANGLE and the gap after it, as wide as one level of indentation.
 TRIANGLE keeps its text properties; the gap takes what is left of
 `lispm-desktop-sidebar-indent' after the triangle's width, so that what
 follows stands in the column a level's icon stands in."
-  (concat triangle
+  (concat (lispm-desktop-sidebar--pad-triangle triangle)
           (lispm-desktop-sidebar--blank
            `(space :width (,(lispm-desktop-px
                              (- lispm-desktop-sidebar-indent
@@ -550,28 +562,28 @@ of its own."
     ;; the button below sets no face, which would replace the icon's Nerd
     ;; Font family.
     (add-face-text-property 0 (length meta) 'shadow t meta)
-    (insert (lispm-desktop-sidebar--row
-             (concat base
-                     (if triangle
-                         (lispm-desktop-sidebar--triangle-lead triangle)
-                       (lispm-desktop-sidebar--blank
-                        `(space :width (,(lispm-desktop-px
-                                          lispm-desktop-sidebar-indent)))))
-                     icon (propertize " " 'face 'lispm-ui-list))
-             (lispm-desktop-sidebar-one-line title 200)
-             meta
-             (lispm-desktop-sidebar--row-width)))
-    (make-text-button beg (point)
-                      'action (lambda (_) (funcall action))
-                      'follow-link t
-                      'help-echo help
-                      'mouse-face 'highlight)
-    (lispm-desktop-sidebar--mark-row beg (point))
-    (when properties
-      (add-text-properties beg (point) properties))
-    (when (and triangle triangle-properties)
-      (add-text-properties triangle-pos (+ triangle-pos (length triangle))
-                           triangle-properties))
+    (let ((tri-lead (and triangle (lispm-desktop-sidebar--triangle-lead triangle))))
+      (insert (lispm-desktop-sidebar--row
+               (concat base
+                       (or tri-lead
+                           (lispm-desktop-sidebar--blank
+                            `(space :width (,(lispm-desktop-px
+                                              lispm-desktop-sidebar-indent)))))
+                       icon (propertize " " 'face 'lispm-ui-list))
+               (lispm-desktop-sidebar-one-line title 200)
+               meta
+               (lispm-desktop-sidebar--row-width)))
+      (make-text-button beg (point)
+                        'action (lambda (_) (funcall action))
+                        'follow-link t
+                        'help-echo help
+                        'mouse-face 'highlight)
+      (lispm-desktop-sidebar--mark-row beg (point))
+      (when properties
+        (add-text-properties beg (point) properties))
+      (when (and triangle triangle-properties)
+        (add-text-properties triangle-pos (+ triangle-pos (length triangle))
+                             triangle-properties)))
     (insert "\n")))
 
 (defun lispm-desktop-sidebar-insert-empty (text)

@@ -194,8 +194,10 @@
 (declare-function lispm-auth-change-password "lispm-auth" (&optional new-password))
 (declare-function lispm-auth-lock "lispm-auth" ())
 (declare-function lispm-auth-set-auto-lock "lispm-auth" (minutes))
+(declare-function lispm-auth-reset-store "lispm-auth" (&optional confirm))
 (declare-function lispm-desktop-auth-change-password "lispm-desktop-auth" ())
 (declare-function lispm-desktop-auth-lock "lispm-desktop-auth" ())
+(declare-function lispm-desktop-auth-reset-store "lispm-desktop-auth" ())
 (declare-function lispm-desktop-auth-status "lispm-desktop-auth" ())
 (declare-function lispm-settings-set "lispm-settings" (variable value &optional save))
 (declare-function lispm-permission-class-description "lispm-settings" (class))
@@ -1869,6 +1871,10 @@ that a password given wrongly changes nothing."
   "Lock the store now, forgetting the keys until the password is given again."
   (lispm-desktop-auth-lock))
 
+(defun lispm-desktop-settings--security-reset ()
+  "Reset LispM's encrypted secret store after double confirmation."
+  (lispm-desktop-auth-reset-store))
+
 (defun lispm-desktop-settings--security-timeout-set (minutes)
   "Set and persist MINUTES as the Auth store's idle timeout."
   (unless (fboundp 'lispm-auth-set-auto-lock)
@@ -1925,6 +1931,11 @@ that a password given wrongly changes nothing."
       (lispm-desktop-settings--button
        (lispm-desktop-tr "Lock Now") #'lispm-desktop-settings--security-lock
        (lispm-desktop-tr "Forget the keys until the password is given again")))
+    (when (and store (fboundp 'lispm-auth-reset-store))
+      (insert " ")
+      (lispm-desktop-settings--button
+       (lispm-desktop-tr "Reset Store…") #'lispm-desktop-settings--security-reset
+       (lispm-desktop-tr "Delete the encrypted secret store so a new password can be set")))
     (insert "\n")
     (lispm-desktop-settings--paragraph
      (lispm-desktop-tr "LispM's keys are kept encrypted, and the password unlocks them."))

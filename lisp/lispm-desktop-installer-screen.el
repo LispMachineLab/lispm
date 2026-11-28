@@ -34,6 +34,9 @@
 (defvar lispm-desktop-installer-screen--message nil)
 (defvar lispm-desktop-installer-screen--reporting nil)
 (defvar lispm-desktop-installer-screen--failure nil)
+(defvar lispm-desktop-installer-screen--locked nil)
+(defvar lispm-desktop-installer-screen--retry-function nil)
+(defvar lispm-desktop-installer-screen--reset-function nil)
 (defvar lispm-desktop-installer-screen--stage "Preparing installation")
 (defvar lispm-desktop-installer-screen-language nil
   "Language tag for the early installer screen, or nil to detect in GUI/TTY.")
@@ -65,7 +68,13 @@
      ("Check network access and available disk space." . "请检查网络连接与可用磁盘空间。")
      ("Correct the problem, then restart Emacs." . "解决问题后请重新启动 Emacs。")
      ("No automatic retry or cleanup was performed." . "未执行自动重试或清理。")
-     ("Press q to dismiss this page." . "按 q 关闭此页面。"))
+     ("Press q to dismiss this page." . "按 q 关闭此页面。")
+     ("LISPM IS LOCKED" . "LispM 已锁定")
+     ("LispM is locked — Unlock the secret store to start LispM, press C-r to reset a forgotten password, or press q to quit."
+      . "LispM 已锁定 — 解锁加密密钥库以启动 LispM，按 C-r 重置忘记的密码，或按 q 退出。")
+     ("Press Return or r to unlock and start LispM." . "按回车或 r 解锁并启动 LispM。")
+     ("Press C-r to reset a forgotten password and start LispM." . "按 C-r 重置忘记的密码并启动 LispM。")
+     ("Press q to quit." . "按 q 退出。"))
     (zh-Hant
      ("LispM Installation" . "LispM 安裝")
      ("LISPM  /  SYSTEM INSTALLATION" . "LISPM  /  系統安裝")
@@ -91,7 +100,13 @@
      ("Check network access and available disk space." . "請檢查網路連線與可用磁碟空間。")
      ("Correct the problem, then restart Emacs." . "解決問題後請重新啟動 Emacs。")
      ("No automatic retry or cleanup was performed." . "未執行自動重試或清理。")
-     ("Press q to dismiss this page." . "按 q 關閉此頁面。"))
+     ("Press q to dismiss this page." . "按 q 關閉此頁面。")
+     ("LISPM IS LOCKED" . "LispM 已鎖定")
+     ("LispM is locked — Unlock the secret store to start LispM, press C-r to reset a forgotten password, or press q to quit."
+      . "LispM 已鎖定 — 解鎖加密密鑰庫以啟動 LispM，按 C-r 重設忘記的密碼，或按 q 結束。")
+     ("Press Return or r to unlock and start LispM." . "按 Return 或 r 解鎖並啟動 LispM。")
+     ("Press C-r to reset a forgotten password and start LispM." . "按 C-r 重設忘記的密碼並啟動 LispM。")
+     ("Press q to quit." . "按 q 結束。"))
     (ja
      ("LispM Installation" . "LispM インストール")
      ("LISPM  /  SYSTEM INSTALLATION" . "LISPM  /  システムインストール")
@@ -110,7 +125,13 @@
      ("Installing project: %s" . "プロジェクトをインストール中: %s")
      ("Updating project: %s" . "プロジェクトを更新中: %s")
      ("Downloading (%d%%)…" . "ダウンロード中 (%d%%)…")
-     ("Compiling (%d%%)…" . "コンパイル中 (%d%%)…"))
+     ("Compiling (%d%%)…" . "コンパイル中 (%d%%)…")
+     ("LISPM IS LOCKED" . "LispM はロックされています")
+     ("LispM is locked — Unlock the secret store to start LispM, press C-r to reset a forgotten password, or press q to quit."
+      . "LispM はロックされています — 秘密ストアをロック解除して起動するか、C-r でパスワードをリセット、q で終了します。")
+     ("Press Return or r to unlock and start LispM." . "Return または r でロック解除して LispM を起動します。")
+     ("Press C-r to reset a forgotten password and start LispM." . "C-r で忘れたパスワードをリセットして LispM を起動します。")
+     ("Press q to quit." . "q で終了します。"))
     (fr
      ("LispM Installation" . "Installation de LispM")
      ("Preparing your LispM system" . "Préparation de votre système LispM")
@@ -128,7 +149,13 @@
      ("Installing project: %s" . "Installation du projet : %s")
      ("Updating project: %s" . "Mise à jour du projet : %s")
      ("Downloading (%d%%)…" . "Téléchargement (%d%%)…")
-     ("Compiling (%d%%)…" . "Compilation (%d%%)…"))
+     ("Compiling (%d%%)…" . "Compilation (%d%%)…")
+     ("LISPM IS LOCKED" . "LISPM EST VERROUILLÉ")
+     ("LispM is locked — Unlock the secret store to start LispM, press C-r to reset a forgotten password, or press q to quit."
+      . "LispM est verrouillé — Déverrouillez le coffre de secrets pour démarrer LispM, appuyez sur C-r pour réinitialiser un mot de passe oublié, ou sur q pour quitter.")
+     ("Press Return or r to unlock and start LispM." . "Appuyez sur Retour ou r pour déverrouiller et démarrer LispM.")
+     ("Press C-r to reset a forgotten password and start LispM." . "Appuyez sur C-r pour réinitialiser un mot de passe oublié et démarrer LispM.")
+     ("Press q to quit." . "Appuyez sur q pour quitter."))
     (de
      ("LispM Installation" . "LispM-Installation")
      ("Preparing your LispM system" . "Ihr LispM-System wird vorbereitet")
@@ -146,7 +173,13 @@
      ("Installing project: %s" . "Projekt wird installiert: %s")
      ("Updating project: %s" . "Projekt wird aktualisiert: %s")
      ("Downloading (%d%%)…" . "Wird heruntergeladen (%d%%) …")
-     ("Compiling (%d%%)…" . "Wird kompiliert (%d%%) …"))))
+     ("Compiling (%d%%)…" . "Wird kompiliert (%d%%) …")
+     ("LISPM IS LOCKED" . "LISPM IST GESPERRT")
+     ("LispM is locked — Unlock the secret store to start LispM, press C-r to reset a forgotten password, or press q to quit."
+      . "LispM ist gesperrt — Entsperren Sie den Schlüsselspeicher zum Starten von LispM, drücken Sie C-r zum Zurücksetzen eines vergessenen Passworts oder q zum Beenden.")
+     ("Press Return or r to unlock and start LispM." . "Drücken Sie die Eingabetaste oder r zum Entsperren und Starten.")
+     ("Press C-r to reset a forgotten password and start LispM." . "Drücken Sie C-r zum Zurücksetzen des Passworts und Starten.")
+     ("Press q to quit." . "Drücken Sie q zum Beenden."))))
 
 (defun lispm-desktop-installer-screen--parse-locale (locale)
   "Return a supported language symbol for LOCALE string, or nil."
@@ -230,9 +263,37 @@
         (lispm-desktop-installer-screen--tr "No automatic retry or cleanup was performed.")
         (lispm-desktop-installer-screen--tr "Press q to dismiss this page.")))
 
+(defun lispm-desktop-installer-screen--locked-lines ()
+  "Return actionable lines when startup remains locked by LispM Auth."
+  (list (lispm-desktop-installer-screen--tr "LISPM IS LOCKED")
+        (lispm-desktop-installer-screen--tr
+         "LispM is locked — Unlock the secret store to start LispM, press C-r to reset a forgotten password, or press q to quit.")
+        (lispm-desktop-installer-screen--tr "Press Return or r to unlock and start LispM.")
+        (lispm-desktop-installer-screen--tr "Press C-r to reset a forgotten password and start LispM.")
+        (lispm-desktop-installer-screen--tr "Press q to quit.")))
+
+(defun lispm-desktop-installer-screen--insert-notice (lines margin width heading-face)
+  "Insert wrapped notice LINES indented by MARGIN within WIDTH columns."
+  (insert "\n")
+  (dolist (line lines)
+    (let ((start (point)))
+      (insert margin "  "
+              (mapconcat #'identity
+                         (split-string (with-temp-buffer
+                                         (insert line)
+                                         (let ((fill-column (max 16 (- width 6))))
+                                           (fill-region (point-min) (point-max)))
+                                         (buffer-string))
+                                       "\n")
+                         (concat "\n" margin "  "))
+              "\n\n")
+      (when (= start 2)
+        (add-face-text-property start (point) heading-face)))))
+
 (defun lispm-desktop-installer-screen-fail (stage)
   "Display a persistent, sanitized failure page for STAGE."
   (setq lispm-desktop-installer-screen--failure t
+        lispm-desktop-installer-screen--locked nil
         lispm-desktop-installer-screen--stage stage
         lispm-desktop-installer-screen--active t)
   (lispm-desktop-installer-screen-report stage)
@@ -241,6 +302,57 @@
       (use-local-map (let ((map (make-sparse-keymap)))
                        (define-key map (kbd "q") #'lispm-desktop-installer-screen-stop)
                        map)))))
+
+(defun lispm-desktop-installer-screen-retry ()
+  "Dismiss the locked screen and retry starting LispM."
+  (interactive)
+  (let ((retry lispm-desktop-installer-screen--retry-function))
+    (lispm-desktop-installer-screen-stop)
+    (when (functionp retry)
+      (funcall retry))))
+
+(defun lispm-desktop-installer-screen-reset-and-retry ()
+  "Reset a forgotten LispM Auth store after confirmation, then retry startup."
+  (interactive)
+  (let* ((reset (or lispm-desktop-installer-screen--reset-function
+                    (and (fboundp 'lispm-auth-reset-store) #'lispm-auth-reset-store)))
+         (retry lispm-desktop-installer-screen--retry-function)
+         (outcome (and (functionp reset) (funcall reset))))
+    (if (and outcome (not (eq outcome 'cancelled)))
+        (progn
+          (lispm-desktop-installer-screen-stop)
+          (when (functionp retry)
+            (funcall retry)))
+      (lispm-desktop-installer-screen-locked retry reset))))
+
+(defun lispm-desktop-installer-screen-quit ()
+  "Dismiss the locked startup screen and quit Emacs cleanly."
+  (interactive)
+  (lispm-desktop-installer-screen-stop)
+  (unless noninteractive
+    (save-buffers-kill-emacs)))
+
+(defvar lispm-desktop-installer-screen-locked-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "RET") #'lispm-desktop-installer-screen-retry)
+    (define-key map (kbd "<return>") #'lispm-desktop-installer-screen-retry)
+    (define-key map (kbd "r") #'lispm-desktop-installer-screen-retry)
+    (define-key map (kbd "C-r") #'lispm-desktop-installer-screen-reset-and-retry)
+    (define-key map (kbd "q") #'lispm-desktop-installer-screen-quit)
+    map)
+  "Keymap of the Startup Locked screen.")
+
+(defun lispm-desktop-installer-screen-locked (&optional retry-fn reset-fn)
+  "Display the Startup Locked screen with RETRY-FN and RESET-FN actions."
+  (setq lispm-desktop-installer-screen--locked t
+        lispm-desktop-installer-screen--failure nil
+        lispm-desktop-installer-screen--retry-function retry-fn
+        lispm-desktop-installer-screen--reset-function reset-fn
+        lispm-desktop-installer-screen--active t)
+  (lispm-desktop-installer-screen-report "LispM is locked")
+  (when-let* ((buffer (get-buffer lispm-desktop-installer-screen--buffer)))
+    (with-current-buffer buffer
+      (use-local-map lispm-desktop-installer-screen-locked-map))))
 
 (defun lispm-desktop-installer-screen--progress ()
   "Return the number of completed startup stages."
@@ -404,10 +516,12 @@
   "Display STATUS before a potentially slow installation operation."
   (when lispm-desktop-installer-screen--active
     (setq lispm-desktop-installer-screen--status status)
-    (unless lispm-desktop-installer-screen--failure
+    (unless (or lispm-desktop-installer-screen--failure
+                lispm-desktop-installer-screen--locked)
       (setq lispm-desktop-installer-screen--stage status)))
   (when (and lispm-desktop-installer-screen--active
              (or lispm-desktop-installer-screen--failure
+                 lispm-desktop-installer-screen--locked
                  (not (and (display-graphic-p)
                            (not (frame-visible-p (selected-frame)))))))
     (let* ((window (selected-window))
@@ -425,22 +539,15 @@
         (let ((inhibit-read-only t))
           (erase-buffer)
           (cond
+           (lispm-desktop-installer-screen--locked
+            (lispm-desktop-installer-screen--insert-notice
+             (lispm-desktop-installer-screen--locked-lines)
+             margin width '(:foreground "#f0c674" :weight bold)))
            (lispm-desktop-installer-screen--failure
-            (let ((lines (lispm-desktop-installer-screen--failure-lines
-                          lispm-desktop-installer-screen--stage)))
-              (insert "\n")
-              (dolist (line lines)
-                (let ((start (point)))
-                  (insert (mapconcat #'identity
-                                     (split-string (with-temp-buffer
-                                                     (insert line)
-                                                     (let ((fill-column (max 16 (- width 6))))
-                                                       (fill-region (point-min) (point-max)))
-                                                     (buffer-string)) "\n")
-                                     (concat "\n" margin "  ")) "\n\n")
-                  (when (= start 2)
-                    (add-face-text-property start (point)
-                                            '(:foreground "#ff7474" :weight bold)))))))
+            (lispm-desktop-installer-screen--insert-notice
+             (lispm-desktop-installer-screen--failure-lines
+              lispm-desktop-installer-screen--stage)
+             margin width '(:foreground "#ff7474" :weight bold)))
            ((lispm-desktop-installer-screen--svg-available-p)
             (condition-case nil
                 (insert (propertize " " 'display
@@ -489,6 +596,7 @@
           lispm-desktop-installer-screen--finished nil
           lispm-desktop-installer-screen--message nil
           lispm-desktop-installer-screen--failure nil
+          lispm-desktop-installer-screen--locked nil
           lispm-desktop-installer-screen--stage "Preparing installation"
           lispm-desktop-installer-screen--status "Preparing installation..."
           lispm-desktop-installer-screen--last nil)
@@ -526,7 +634,10 @@
   (interactive)
   (setq lispm-desktop-installer-screen--active nil
         lispm-desktop-installer-screen--auto-started nil
-        lispm-desktop-installer-screen--failure nil)
+        lispm-desktop-installer-screen--failure nil
+        lispm-desktop-installer-screen--locked nil
+        lispm-desktop-installer-screen--retry-function nil
+        lispm-desktop-installer-screen--reset-function nil)
   (advice-remove 'message #'lispm-desktop-installer-screen--capture-message)
   (advice-remove 'lispm-desktop-deps-ensure #'lispm-desktop-installer-screen--ensure)
   (advice-remove 'package-install-from-archive #'lispm-desktop-installer-screen--archive)
