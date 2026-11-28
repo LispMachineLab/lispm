@@ -87,13 +87,13 @@ while LispM Kit, which translates them, is being installed."
 (defconst lispm-desktop-deps
   '((lispm-ui :url "https://github.com/LispMachineLab/lispm-ui" :checkout "lispm-ui"
               ;; Its palette, drawing, icons, alerts, menus, fields, scene, sheet, Kit, Finder, and Prebuilt.
-              :needs "lispm-finder" :version "0.14.1")
+              :needs "lispm-finder" :version "0.14.2")
     (lispm :url "https://github.com/LispMachineLab/lispm-agent" :checkout "lispm-agent"
            :lisp-dir "lisp"
            ;; Agent owns project views, built-in spatial Office renderer, and contextual code-region actions.
-           :needs "lispm-agents-work" :version "0.25.0")
+           :needs "lispm-agents-work" :version "0.26.0")
     (lispm-browser :url "https://github.com/LispMachineLab/lispm-browser" :checkout "lispm-browser"
-                   :lisp-dir "lisp")
+                   :lisp-dir "lisp" :version "0.4.2")
     (lispm-kernel :url "https://github.com/LispMachineLab/lispm-kernel" :checkout "lispm-kernel"
                   :lisp-dir "lisp")
     (lispm-auth :url "https://github.com/LispMachineLab/lispm-auth" :checkout "lispm-auth"))
@@ -859,11 +859,11 @@ anything else is an error saying what to update."
           (setq lispm-desktop-deps--refreshed
                 (cons settings (copy-tree package-archive-contents))))))))
 
-(defconst lispm-desktop-deps-auth-version "0.2.10")
+(defconst lispm-desktop-deps-auth-version "0.2.11")
 (defconst lispm-desktop-deps-auth-sha256
-  "cbf11be9aff1b83e390a34992269146b4ed0b39df5eec534a571da044133344c")
+  "2f50b565e4f9e8c6e4224470e5b50066d999c41b26f3ed6cea9c342cf937232d")
 (defconst lispm-desktop-deps-auth-source-sha256
-  "ef8664cf0616f0b61e2663d012c8cfe9a0bee6feebecc36f80d4f3fbcfe988ed")
+  "59ea4dd39d2064f27f1f7ddee702b54007ec36a080b355d62c292c6540bfa29b")
 
 (defun lispm-desktop-deps--notify-progress (installer-status &optional assistant-status)
   "Ensure a visible progress UI when an installation or update begins."

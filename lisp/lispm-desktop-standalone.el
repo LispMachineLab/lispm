@@ -82,6 +82,7 @@
 
 (declare-function lispm-browser-available-p "lispm-browser" ())
 (declare-function lispm-desktop-auth-command-line-app "lispm-desktop-auth" ())
+(declare-function lispm-desktop-auth-started-hidden-p "lispm-desktop-auth" ())
 (declare-function lispm-desktop-console-error "lispm-desktop-console"
                   (source message &optional details))
 (defvar lispm-desktop-auth-lispm-apps)
@@ -102,6 +103,13 @@ one for each, see lispm-desktop-standalone.el."
 `lispm-desktop-standalone-directory', that opens it on its own; nil makes
 none, and removes those made."
   :type 'boolean
+  :group 'lispm-desktop-standalone)
+
+(defcustom lispm-desktop-standalone-idle-timeout 60
+  "Seconds a hidden standalone runtime waits with zero open windows before
+shutting down via `kill-emacs'.  Nil or non-positive disables idle exit."
+  :type '(choice (number :tag "Seconds")
+                 (const :tag "Never" nil))
   :group 'lispm-desktop-standalone)
 
 (defvar lispm-desktop-standalone-built-in
@@ -285,6 +293,49 @@ the Dock: an application opened meanwhile keeps its tile there.")
 (defvar lispm-desktop-standalone--dock-timer nil
   "Timer taking LispM out of the Dock once no window is left.")
 
+(defvar lispm-desktop-standalone--idle-timer nil
+  "Timer shutting down an idle hidden standalone runtime.")
+
+(defun lispm-desktop-standalone--hidden-runtime-p ()
+  "Return non-nil when running as a hidden standalone runtime."
+  (and (or (lispm-desktop-standalone-started-hidden-p)
+           (and (fboundp 'lispm-desktop-auth-started-hidden-p)
+                (lispm-desktop-auth-started-hidden-p)))
+       (lispm-desktop-standalone--screen)
+       t))
+
+(defun lispm-desktop-standalone--open-windows-p (&optional screen)
+  "Return non-nil when any standalone application window is visible on SCREEN."
+  (when-let* ((screen (or screen (lispm-desktop-standalone--screen))))
+    (and (seq-some (lambda (frame)
+                     (and (frame-live-p frame) (frame-visible-p frame)))
+                   (lispm-desktop-apps-windows screen))
+         t)))
+
+(defun lispm-desktop-standalone--cancel-idle-timer ()
+  "Cancel any pending `lispm-desktop-standalone--idle-timer'."
+  (when (timerp lispm-desktop-standalone--idle-timer)
+    (cancel-timer lispm-desktop-standalone--idle-timer))
+  (setq lispm-desktop-standalone--idle-timer nil))
+
+(defun lispm-desktop-standalone--idle-shutdown ()
+  "Exit Emacs when still running hidden with zero standalone windows."
+  (setq lispm-desktop-standalone--idle-timer nil)
+  (when (and (lispm-desktop-standalone--hidden-runtime-p)
+             (not (lispm-desktop-standalone--open-windows-p)))
+    (kill-emacs 0)))
+
+(defun lispm-desktop-standalone--arm-idle-timer ()
+  "Schedule idle shutdown when hidden with zero standalone windows open."
+  (lispm-desktop-standalone--cancel-idle-timer)
+  (when (and (numberp lispm-desktop-standalone-idle-timeout)
+             (> lispm-desktop-standalone-idle-timeout 0)
+             (lispm-desktop-standalone--hidden-runtime-p)
+             (not (lispm-desktop-standalone--open-windows-p)))
+    (setq lispm-desktop-standalone--idle-timer
+          (run-at-time lispm-desktop-standalone-idle-timeout nil
+                       #'lispm-desktop-standalone--idle-shutdown))))
+
 (defun lispm-desktop-standalone--dock-update (&rest _)
   "Make LispM's tile in the Dock show what it should, see
 `lispm-desktop-standalone--dock-wanted', at once, but for leaving the Dock,
@@ -293,6 +344,9 @@ Dock, LispM has no menu bar either; back in, it takes the menu bar again.
 This is run whenever the application in front or the windows shown may
 change; a window that should be drawn in its application's process gets
 one first, see `lispm-desktop-standalone--launch-processes'."
+  (when (or (not (lispm-desktop-standalone--hidden-runtime-p))
+            (lispm-desktop-standalone--open-windows-p))
+    (lispm-desktop-standalone--cancel-idle-timer))
   (lispm-desktop-standalone--launch-processes)
   (let ((wanted (lispm-desktop-standalone--dock-wanted)))
     (when (timerp lispm-desktop-standalone--dock-timer)
@@ -358,14 +412,18 @@ This is one of `delete-frame-functions', run while the frame still lives."
 
 (defun lispm-desktop-standalone-quit ()
   "Quit the application in front.  With the desktop out of sight, its
-windows close and LispM runs on out of sight, for the other applications;
+windows close and LispM runs on out of sight, shutting down after
+`lispm-desktop-standalone-idle-timeout' seconds if no windows remain;
 else LispM quits, as \\[save-buffers-kill-emacs] does."
   (interactive)
   (if-let* ((screen (lispm-desktop-standalone--screen))
             (app (frame-parameter (window-frame (selected-window)) 'lispm-desktop-app)))
-      (dolist (frame (lispm-desktop-apps-windows screen))
-        (when (and (frame-live-p frame) (eq (frame-parameter frame 'lispm-desktop-app) app))
-          (lispm-desktop-standalone--close frame)))
+      (progn
+        (dolist (frame (lispm-desktop-apps-windows screen))
+          (when (and (frame-live-p frame) (eq (frame-parameter frame 'lispm-desktop-app) app))
+            (lispm-desktop-standalone--close frame)))
+        (unless (lispm-desktop-standalone--open-windows-p screen)
+          (lispm-desktop-standalone--arm-idle-timer)))
     (call-interactively #'save-buffers-kill-emacs)))
 
 ;;;; The computer's applications

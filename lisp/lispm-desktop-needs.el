@@ -813,13 +813,15 @@ says it; FAILED, by default that Homebrew failed, when it says nothing."
 
 (defun lispm-desktop-needs--offer-homebrew (job)
   "Ask whether to install Homebrew for JOB; install it in a terminal if so."
-  (if (eq 'install (lispm-ui-alert
-                    'caution (lispm-desktop-tr "Install Homebrew first?")
-                    `((,(lispm-desktop-tr "Cancel") cancel cancel) (,(lispm-desktop-tr "Install Homebrew") install default))
-                    (let ((name (lispm-desktop-needs-name (lispm-desktop-needs--job-need job))))
-                      (if (eq system-type 'darwin)
-                          (lispm-desktop-tr "%s comes from Homebrew, the package manager most Mac programs come from.  Its installer runs in a terminal, where it asks for your password." name)
-                        (lispm-desktop-tr "%s comes from Homebrew, a package manager for macOS and GNU/Linux.  Its installer runs in a terminal, where it asks for your password." name)))))
+  (if (eq 'install
+          (lispm-ui-alert
+           'caution (lispm-desktop-tr "Install Homebrew first?")
+           `((,(lispm-desktop-tr "Cancel") cancel cancel)
+             (,(lispm-desktop-tr "Install Homebrew") install default))
+           (let ((name (lispm-desktop-needs-name (lispm-desktop-needs--job-need job))))
+             (if (eq system-type 'darwin)
+                 (lispm-desktop-tr "%s comes from Homebrew, the package manager most Mac programs come from.  Its installer runs in a terminal, where it asks for your password." name)
+               (lispm-desktop-tr "%s comes from Homebrew, a package manager for macOS and GNU/Linux.  Its installer runs in a terminal, where it asks for your password." name)))))
       (let ((terminal (lispm-desktop-terminal-make "Homebrew Installer" "/bin/bash" "-c"
                                                    lispm-desktop-needs-homebrew-installer)))
         (lispm-desktop-sidebar-show-in-main terminal)
@@ -1129,6 +1131,18 @@ installing now filled as far as it says it is, else striped and moving."
                                       :fill fill :stroke "none"))))
          svg)))))
 
+(defun lispm-desktop-needs--insert-bar (width columns)
+  "Insert the Installer progress bar at WIDTH pixels or COLUMNS text cells."
+  (if (lispm-desktop-tty-p)
+      (let* ((jobs lispm-desktop-needs--jobs)
+             (count (max 1 (length jobs)))
+             (done (seq-count #'lispm-desktop-needs--done-p jobs))
+             (cells (max 10 (min 36 (- columns 8))))
+             (filled (round (* cells (/ (float done) count)))))
+        (insert (concat "[" (make-string filled ?█)
+                        (make-string (- cells filled) ?░) "]")))
+    (insert-image (lispm-desktop-needs--bar width) "[progress]")))
+
 (defun lispm-desktop-needs--render ()
   "Draw the Installer's window again."
   (when-let* ((buffer (get-buffer lispm-desktop-needs-buffer-name)))
@@ -1162,7 +1176,7 @@ installing now filled as far as it says it is, else striped and moving."
                                 ((or 'failed 'cancelled) (lispm-desktop-needs--job-error job)))))
               (insert "     " (propertize (funcall fit said) 'face 'italic) "\n"))))
         (insert "\n  ")
-        (insert-image (lispm-desktop-needs--bar width) "[progress]")
+        (lispm-desktop-needs--insert-bar width columns)
         (insert "\n\n  " (lispm-desktop-needs--status) "\n")
         (goto-char (point-min))
         ;; The buttons' states and the bottom's placard follow the run.
@@ -1172,7 +1186,7 @@ installing now filled as far as it says it is, else striped and moving."
   "Open the Installer's window, or bring it in front."
   (interactive)
   (lispm-desktop-needs--render)
-  (if (or noninteractive (not (display-graphic-p)))
+  (if noninteractive
       (message "%s" (lispm-desktop-needs--status))
     (lispm-desktop-app-window-show 'installer :buffer (lispm-desktop-needs--buffer))
     (lispm-desktop-needs--render)))

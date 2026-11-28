@@ -163,6 +163,8 @@
 (declare-function project-remember-projects-under "project" (dir &optional recursive))
 (declare-function lispm-desktop-console-error "lispm-desktop-console"
                   (source message &optional details))
+(declare-function lispm-desktop-console-report "lispm-desktop-console"
+                  (kind source message &optional details))
 (declare-function lispm-desktop-characters--sync-apps "lispm-desktop-characters" ())
 (declare-function lispm-desktop-characters-app-menu-items "lispm-desktop-characters" (app))
 (defvar package-vc-selected-packages)
@@ -1175,6 +1177,24 @@ part: a package that cannot be loaded is not left installed."
       (progn (funcall function) nil)
     (error (error-message-string err))))
 
+(defun lispm-desktop-store--warn-missing-managers (items)
+  "Warn when ITEMS need `:brew' or `:cargo' and neither manager is installed."
+  (when-let* ((needs (lispm-desktop-store--items-needs items))
+              (managed (seq-filter (lambda (need)
+                                     (memq (car (lispm-desktop-needs-provider need))
+                                           '(brew cask cargo)))
+                                   needs))
+              ((not (lispm-desktop-needs-brew)))
+              ((not (or (executable-find "cargo")
+                        (lispm-desktop-needs--in-cargo-directory "cargo")))))
+    (let* ((who (string-join (mapcar (lambda (item) (plist-get (cdr item) :name)) items) ", "))
+           (names (string-join (mapcar #'lispm-desktop-needs-name managed) ", "))
+           (warning (lispm-desktop-tr
+                     "App Store: %s needs %s, and neither Homebrew nor Cargo is installed"
+                     who names)))
+      (lispm-desktop-console-report 'warning "App Store" warning)
+      (message "%s" warning))))
+
 (defun lispm-desktop-store-install (id &optional noconfirm)
   "Install the item ID, and the items it requires first, once confirmed.
 They are installed one after another, in the background, see
@@ -1193,6 +1213,7 @@ agent installs it once the user approved, asks nothing."
     (dolist (item items)
       (lispm-desktop-store--check-program (cdr item)))
     (when (and items (or noconfirm (lispm-desktop-store--confirm-install items)))
+      (lispm-desktop-store--warn-missing-managers items)
       (lispm-desktop-store--queue
        items 'install
        (when-let* ((needs (lispm-desktop-store--items-needs items)))
@@ -1429,24 +1450,28 @@ was an update, and start the next."
   "End JOB, which failed for REASON, a sentence: it stays, saying so, with
 its log, until it is tried again.  The jobs asked for with it, waiting,
 are not started."
-  (setf (lispm-desktop-store-job-state job) 'failed
-        (lispm-desktop-store-job-process job) nil
-        (lispm-desktop-store-job-error job) reason)
-  (dolist (other lispm-desktop-store--jobs)
-    (when (and (eq (lispm-desktop-store-job-group other) (lispm-desktop-store-job-group job))
-               (eq (lispm-desktop-store-job-state other) 'waiting))
-      (lispm-desktop-store--forget-job other)))
-  (lispm-desktop-console-error
-   "App Store"
-   (if (eq (lispm-desktop-store-job-action job) 'install)
-       (lispm-desktop-tr "App Store: %s could not be installed: %s"
-                         (plist-get (cdr (lispm-desktop-store-job-item job)) :name)
-                         reason)
-     (lispm-desktop-tr "App Store: %s could not be updated: %s"
-                       (plist-get (cdr (lispm-desktop-store-job-item job)) :name)
-                       reason))
-   (lispm-desktop-store--last-said job))
-  (lispm-desktop-store--ended-job job))
+  (let ((name (plist-get (cdr (lispm-desktop-store-job-item job)) :name)))
+    (setf (lispm-desktop-store-job-state job) 'failed
+          (lispm-desktop-store-job-process job) nil
+          (lispm-desktop-store-job-error job) reason)
+    (dolist (other lispm-desktop-store--jobs)
+      (when (and (eq (lispm-desktop-store-job-group other) (lispm-desktop-store-job-group job))
+                 (eq (lispm-desktop-store-job-state other) 'waiting))
+        (lispm-desktop-store--forget-job other)))
+    (lispm-desktop-console-error
+     "App Store"
+     (if (eq (lispm-desktop-store-job-action job) 'install)
+         (lispm-desktop-tr "App Store: %s could not be installed: %s" name reason)
+       (lispm-desktop-tr "App Store: %s could not be updated: %s" name reason))
+     (lispm-desktop-store--last-said job))
+    (unless (or (lispm-desktop-store-open-p)
+                (and (get-buffer lispm-desktop-store-buffer-name)
+                     (get-buffer-window lispm-desktop-store-buffer-name 'visible)))
+      (message "%s"
+               (if (eq (lispm-desktop-store-job-action job) 'install)
+                   (lispm-desktop-tr "App Store: could not install %s — %s" name reason)
+                 (lispm-desktop-tr "App Store: could not update %s — %s" name reason))))
+    (lispm-desktop-store--ended-job job)))
 
 (defun lispm-desktop-store--rollback-and-fail (job reason)
   "Roll JOB back, mark it failed for REASON, and continue the queue.
@@ -2589,23 +2614,84 @@ Store's window when that is current, else one read with PROMPT."
   "Return the words of FILTER, what is searched, in lower case, or nil."
   (and filter (split-string (downcase filter) "[ \t\n]+" t)))
 
+(defun lispm-desktop-store--item-props (item)
+  "Return the property list of ITEM, accepting `(ID . PROPS)' or `PROPS'."
+  (if (and (consp item) (symbolp (car item)) (not (keywordp (car item))))
+      (cdr item)
+    item))
+
+(defun lispm-desktop-store--item-i18n-plist (item &optional language)
+  "Return the `:i18n' plist of ITEM for LANGUAGE, or nil."
+  (let* ((props (lispm-desktop-store--item-props item))
+         (lang (or language (lispm-desktop-current-language)))
+         (lang-name (and lang (format "%s" lang)))
+         (i18n (plist-get props :i18n)))
+    (when (and lang-name (proper-list-p i18n))
+      (cdr (seq-find (lambda (entry)
+                       (and (consp entry)
+                            (or (eq (car entry) lang)
+                                (equal (format "%s" (car entry)) lang-name))))
+                     i18n)))))
+
+(defun lispm-desktop-store-item-subtitle (item)
+  "Return ITEM's localized `:subtitle', falling back to English `:subtitle'."
+  (let* ((props (lispm-desktop-store--item-props item))
+         (localized (plist-get (lispm-desktop-store--item-i18n-plist props) :subtitle)))
+    (if (and (stringp localized) (not (string-empty-p localized)))
+        localized
+      (plist-get props :subtitle))))
+
+(defun lispm-desktop-store-item-description (item)
+  "Return ITEM's localized `:description', falling back to `:description'."
+  (let* ((props (lispm-desktop-store--item-props item))
+         (localized (plist-get (lispm-desktop-store--item-i18n-plist props) :description)))
+    (if (and (stringp localized) (not (string-empty-p localized)))
+        localized
+      (plist-get props :description))))
+
+(defun lispm-desktop-store--search-strings (props)
+  "Return all English, keyword, and `:i18n' strings searchable on PROPS."
+  (let ((category (lispm-desktop-store--category-of props))
+        (parts nil))
+    (dolist (str (list (plist-get props :name)
+                       (plist-get props :subtitle)
+                       (plist-get props :description)
+                       (cadr (assq category lispm-desktop-store-categories))
+                       (lispm-desktop-store--category-name category)))
+      (when (stringp str) (push str parts)))
+    (when (proper-list-p (plist-get props :keywords))
+      (dolist (kw (plist-get props :keywords))
+        (when (stringp kw) (push kw parts))))
+    (when (proper-list-p (plist-get props :i18n))
+      (dolist (entry (plist-get props :i18n))
+        (when (and (consp entry) (proper-list-p (cdr entry)))
+          (let ((lprops (cdr entry)))
+            (dolist (key '(:name :subtitle :description))
+              (when (stringp (plist-get lprops key))
+                (push (plist-get lprops key) parts)))
+            (when (proper-list-p (plist-get lprops :keywords))
+              (dolist (kw (plist-get lprops :keywords))
+                (when (stringp kw) (push kw parts))))))))
+    (nreverse parts)))
+
 (defun lispm-desktop-store--rank (item words)
   "Return how well ITEM, (ID . PROPERTIES), matches WORDS, each of which it
 must hold somewhere: 0 when its name starts with the first, 1 when its
 name holds them all, 2 otherwise; nil when one of them is nowhere in its
-name, subtitle, description or category, named in English or in the
-language LispM speaks."
+name, subtitle, description, keywords, `:i18n' fields, or category."
   (let* ((props (cdr item))
-         (name (downcase (plist-get props :name)))
-         (category (lispm-desktop-store--category-of props))
-         (text (downcase (string-join (delq nil (list name (plist-get props :subtitle)
-                                                      (plist-get props :description)
-                                                      (cadr (assq category lispm-desktop-store-categories))
-                                                      (lispm-desktop-store--category-name category)))
-                                      "\n"))))
+         (name (downcase (or (plist-get props :name) "")))
+         (loc-name (when-let* ((ln (plist-get (lispm-desktop-store--item-i18n-plist props) :name))
+                               ((stringp ln)))
+                     (downcase ln)))
+         (text (downcase (string-join (lispm-desktop-store--search-strings props) "\n"))))
     (when (seq-every-p (lambda (word) (string-search word text)) words)
-      (cond ((string-prefix-p (car words) name) 0)
-            ((seq-every-p (lambda (word) (string-search word name)) words) 1)
+      (cond ((or (string-prefix-p (car words) name)
+                 (and loc-name (string-prefix-p (car words) loc-name)))
+             0)
+            ((or (seq-every-p (lambda (word) (string-search word name)) words)
+                 (and loc-name (seq-every-p (lambda (word) (string-search word loc-name)) words)))
+             1)
             (t 2)))))
 
 (defun lispm-desktop-store--matches-p (item filter)
@@ -2854,6 +2940,11 @@ up by the lines above, so that together they show it once."
           (if on ink (lispm-ui-grey palette #x77)) small)))
      categories)))
 
+(defun lispm-desktop-store--disabled-help (props)
+  "Return tooltip text when PROPS's Get button is disabled by a missing program."
+  (when-let* ((program (lispm-desktop-store--missing-program props)))
+    (lispm-desktop-tr "Requires %s on PATH" program)))
+
 (defun lispm-desktop-store--tile (item)
   "Return what the grid draws of ITEM, (ID . PROPERTIES), as a plist: its
 :icon, :name, :subtitle, its button's :label, whether it is :enabled and
@@ -2865,7 +2956,7 @@ drawn; the subtitle says what it is doing, or that it failed."
                (job (lispm-desktop-store--job id)))
     (list :id id :icon (lispm-desktop-store--icon props t) :name (plist-get props :name)
           :subtitle (cond ((null job)
-                           (or (plist-get props :subtitle)
+                           (or (lispm-desktop-store-item-subtitle props)
                                (lispm-desktop-store--category-name (lispm-desktop-store--category-of props))))
                           ((eq (lispm-desktop-store-job-state job) 'failed)
                            (if (eq (lispm-desktop-store-job-action job) 'install)
@@ -2878,6 +2969,7 @@ drawn; the subtitle says what it is doing, or that it failed."
                          ;; Steps of a hundredth: no more images than that.
                          (/ (round (* 100 (lispm-desktop-store-job-fraction job))) 100.0))
           :label label :enabled (and action t)
+          :help (and (not action) (lispm-desktop-store--disabled-help props))
           :pressed (eq id lispm-desktop-store--pressed)
           :selected (eq id lispm-desktop-store--selected))))
 
@@ -3036,7 +3128,10 @@ it: (category . CATEGORY), (item . ID) or (button . ID)."
                       'lispm-desktop-store-hit item)
              (funcall centred (1+ icon-lines) (or (plist-get tile :subtitle) "")
                       'face dim 'lispm-desktop-store-hit item)
-             (funcall centred (+ 2 icon-lines) button 'lispm-desktop-store-hit (cons 'button id))))
+             (apply centred (+ 2 icon-lines) button
+                    'lispm-desktop-store-hit (cons 'button id)
+                    (when-let* ((help (plist-get tile :help)))
+                      (list 'help-echo help)))))
          (seq-take (nthcdr (* row columns) tiles) columns))
         (when (and empty (= row 0))
           (push (list 0 1 (propertize empty 'face dim)) pieces))
@@ -3060,6 +3155,23 @@ it is text, see `lispm-desktop-store--insert-text-grid'."
       (lispm-desktop-store--insert-text-grid width height)
     (lispm-desktop-store--insert-image-grid width height)))
 
+(defun lispm-desktop-store--grid-help-echo (window object pos)
+  "Return hover tooltip for disabled Get buttons on grid line at POS in WINDOW."
+  (when (and (windowp window) (bufferp object))
+    (pcase-let ((`(,frame ,px . ,py) (mouse-pixel-position)))
+      (when (and (eq frame (window-frame window)) (numberp px) (numberp py))
+        (with-current-buffer object
+          (when-let* ((line (get-text-property pos 'lispm-desktop-store-line))
+                      (edges (window-inside-pixel-edges window))
+                      (rx (- px (nth 0 edges)))
+                      (ry (mod (max 0 (- py (nth 1 edges))) lispm-desktop-store-tile-height)))
+            (pcase (lispm-desktop-store--hit lispm-desktop-store--width line rx ry
+                                             (lispm-desktop-store--categories)
+                                             (lispm-desktop-store--page-items))
+              (`(button . ,id)
+               (lispm-desktop-store--disabled-help
+                (cdr (assq id (lispm-desktop-store-items))))))))))))
+
 (defun lispm-desktop-store--insert-image-grid (width height)
   "Insert the categories and the page of the grid as images, the window
 WIDTH by HEIGHT pixels, see `lispm-desktop-store--insert-grid'."
@@ -3080,6 +3192,7 @@ WIDTH by HEIGHT pixels, see `lispm-desktop-store--insert-grid'."
                                (lispm-desktop-store--draw-line lispm-ui-current-palette width line
                                                                categories current tiles empty)))
                             'lispm-desktop-store-line line
+                            'help-echo #'lispm-desktop-store--grid-help-echo
                             'keymap lispm-desktop-store-grid-map
                             'pointer 'arrow)
                 "\n")))))
@@ -3156,9 +3269,11 @@ RIGHT goes on a line of its own under LEFT."
                  (insert (lispm-desktop-platinum-space gap)))
                (pcase button
                  ((pred stringp) (insert (propertize button 'face face)))
-                 (`(,label ,command ,disabled . ,default)
+                 (`(,label ,command ,disabled . ,rest)
                   (lispm-ui-insert-push-button label (lambda () (call-interactively command))
-                                               :disabled disabled :default (car default)))))
+                                               :disabled disabled
+                                               :default (car rest)
+                                               :help (nth 1 rest)))))
              buttons))))
     (unless (lispm-desktop-tty-p)
       (insert (propertize " " 'display '(space :height (6))) "\n"))
@@ -3216,7 +3331,8 @@ Again, the default."
                `((,(lispm-desktop-tr "Copy Install Command") lispm-desktop-store-copy-install-command nil))))
       (,(lispm-desktop-tr "Uninstall…") lispm-desktop-store-uninstall-selected
        ,(not (and id (lispm-desktop-store-installed-p id) (not (lispm-desktop-store--busy-p id)))))
-      (,(or (car action) (lispm-desktop-tr "Get")) lispm-desktop-store-act-selected ,(not (cdr action)) t))))
+      (,(or (car action) (lispm-desktop-tr "Get")) lispm-desktop-store-act-selected
+       ,(not (cdr action)) t ,(and props (not (cdr action)) (lispm-desktop-store--disabled-help props))))))
 
 ;;;;; An item's page
 
@@ -3336,7 +3452,8 @@ needs when PATH lacks it, and what of its needs is missing."
 (defun lispm-desktop-store--description (props)
   "Return the description of the item of PROPS, as its catalog gives it,
 with what it lacks, see `lispm-desktop-store--notes'."
-  (concat (or (plist-get props :description) "") (lispm-desktop-store--notes props)))
+  (concat (or (lispm-desktop-store-item-description props) "")
+          (lispm-desktop-store--notes props)))
 
 (defvar lispm-desktop-store--abouts (make-hash-table :test #'equal)
   "The introductions read, by (FILE . MODIFIED): their blocks.")
@@ -4278,13 +4395,89 @@ leave it for the grid."
   (when (> (point) (car (lispm-desktop-store--field-bounds)))
     (backward-char 1)))
 
+(defun lispm-desktop-store-field-beginning ()
+  "Move point to the start of the search query inside the field."
+  (interactive)
+  (when-let* ((bounds (lispm-desktop-store--field-bounds)))
+    (goto-char (car bounds))))
+
+(defun lispm-desktop-store-field-end ()
+  "Move point to the end of the search query inside the field."
+  (interactive)
+  (when-let* ((bounds (lispm-desktop-store--field-bounds)))
+    (goto-char (cdr bounds))))
+
+(defun lispm-desktop-store-field-backward-delete ()
+  "Delete the active selection or previous character inside the search field."
+  (interactive)
+  (when-let* ((bounds (lispm-desktop-store--field-bounds)))
+    (cond ((and (use-region-p)
+                (<= (car bounds) (region-beginning))
+                (<= (region-end) (cdr bounds)))
+           (delete-region (region-beginning) (region-end)))
+          ((> (point) (car bounds))
+           (delete-region (max (car bounds) (1- (point))) (point))))))
+
+(defun lispm-desktop-store-field-delete ()
+  "Delete the active selection or next character inside the search field."
+  (interactive)
+  (when-let* ((bounds (lispm-desktop-store--field-bounds)))
+    (cond ((and (use-region-p)
+                (<= (car bounds) (region-beginning))
+                (<= (region-end) (cdr bounds)))
+           (delete-region (region-beginning) (region-end)))
+          ((< (point) (cdr bounds))
+           (delete-region (point) (min (cdr bounds) (1+ (point))))))))
+
+(defun lispm-desktop-store-field-kill ()
+  "Kill from point to the end of the search query inside the field."
+  (interactive)
+  (when-let* ((bounds (lispm-desktop-store--field-bounds)))
+    (let ((from (max (car bounds) (min (cdr bounds) (point)))))
+      (when (< from (cdr bounds))
+        (kill-region from (cdr bounds))))))
+
+(defun lispm-desktop-store-field-backward-kill-word ()
+  "Kill the previous word inside the search field without crossing its start."
+  (interactive)
+  (when-let* ((bounds (lispm-desktop-store--field-bounds)))
+    (let* ((here (max (car bounds) (min (cdr bounds) (point))))
+           (target (save-excursion
+                     (goto-char here)
+                     (backward-word 1)
+                     (max (car bounds) (point)))))
+      (when (< target here)
+        (kill-region target here)))))
+
+(defun lispm-desktop-store-field-select-all ()
+  "Select all text inside the search field."
+  (interactive)
+  (when-let* ((bounds (lispm-desktop-store--field-bounds)))
+    (goto-char (cdr bounds))
+    (when (< (car bounds) (cdr bounds))
+      (push-mark (car bounds) t t))))
+
 (defvar lispm-desktop-store-field-map
   (let ((map (define-keymap :full t
                "RET" #'lispm-desktop-store-search-done
                "C-n" #'lispm-desktop-store-search-done
                "<down>" #'lispm-desktop-store-search-done
                "C-g" #'lispm-desktop-store-search-cancel
-               "DEL" #'delete-backward-char
+               "DEL" #'lispm-desktop-store-field-backward-delete
+               "<backspace>" #'lispm-desktop-store-field-backward-delete
+               "C-d" #'lispm-desktop-store-field-delete
+               "<deletechar>" #'lispm-desktop-store-field-delete
+               "C-a" #'lispm-desktop-store-field-beginning
+               "<home>" #'lispm-desktop-store-field-beginning
+               "C-e" #'lispm-desktop-store-field-end
+               "<end>" #'lispm-desktop-store-field-end
+               "C-k" #'lispm-desktop-store-field-kill
+               "M-DEL" #'lispm-desktop-store-field-backward-kill-word
+               "M-<backspace>" #'lispm-desktop-store-field-backward-kill-word
+               "C-<backspace>" #'lispm-desktop-store-field-backward-kill-word
+               "C-w" #'lispm-desktop-store-field-backward-kill-word
+               "M-a" #'lispm-desktop-store-field-select-all
+               "s-a" #'lispm-desktop-store-field-select-all
                "C-f" #'lispm-desktop-store-field-forward
                "C-b" #'lispm-desktop-store-field-backward
                "<right>" #'lispm-desktop-store-field-forward

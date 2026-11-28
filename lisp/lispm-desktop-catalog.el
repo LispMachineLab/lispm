@@ -130,9 +130,9 @@ An application gives its :category too; an extension may.")
 
 (defconst lispm-desktop-catalog-properties
   `((app :required (:kind ,@lispm-desktop-catalog-listing :category)
-         :optional (:package :command :feature :needs :requires :emacs))
+         :optional (:package :command :feature :needs :requires :emacs :keywords :i18n))
     (extension :required (:kind ,@lispm-desktop-catalog-listing :package :feature)
-               :optional (:category :program :install :needs :requires :emacs)))
+               :optional (:category :program :install :needs :requires :emacs :keywords :i18n)))
   "The properties an item of each kind has, as (KIND :required KEYS
 :optional KEYS).  An application has :command or :feature besides.")
 
@@ -586,6 +586,59 @@ error; so is an introduction's image missing, and what
                  (lispm-desktop-catalog--about-problems (expand-file-name file directory) file)))
              files))))
 
+(defconst lispm-desktop-catalog-i18n-properties '(:name :subtitle :description :keywords)
+  "Localized properties allowed inside an item's `:i18n' language plist.")
+
+(defun lispm-desktop-catalog--keywords-problems (keywords &optional prefix)
+  "Return problems in KEYWORDS, an item's or translation's `:keywords' list.
+PREFIX is prepended to messages when validating inside `:i18n'."
+  (let ((label (or prefix "")))
+    (lispm-desktop-catalog--saying
+      (if (not (proper-list-p keywords))
+          (wrong "%s:keywords is a list of non-empty strings" label)
+        (dolist (kw keywords)
+          (cond ((not (and (stringp kw) (not (string-empty-p kw))))
+                 (wrong "%s:keywords holds non-empty strings" label))
+                ((not (lispm-desktop-catalog--line-p kw))
+                 (short "%s:keywords holds strings of one line" label))))))))
+
+(defun lispm-desktop-catalog--i18n-entry-problems (entry)
+  "Return problems in a single `(LANGUAGE . PLIST)' ENTRY of `:i18n'."
+  (if (not (and (consp entry)
+                (lispm-desktop-catalog--symbol-p (car entry))
+                (lispm-desktop-catalog--plist-p (cdr entry))))
+      (list (cons 'error ":i18n is an alist of (LANGUAGE . PROPERTIES)"))
+    (let* ((lang (car entry))
+           (lprops (cdr entry))
+           (prefix (format ":i18n %s " lang)))
+      (append
+       (lispm-desktop-catalog--saying
+         (let ((seen nil))
+           (dolist (key (lispm-desktop-catalog--keys lprops))
+             (cond ((memq key seen) (short "%s%s is given twice" prefix key))
+                   ((not (memq key lispm-desktop-catalog-i18n-properties))
+                    (short "%s%s is not a localized catalog property" prefix key)))
+             (push key seen)))
+         (dolist (key '(:name :subtitle :description))
+           (when (plist-member lprops key)
+             (let ((val (plist-get lprops key)))
+               (cond ((not (and (stringp val) (not (string-empty-p val))))
+                      (wrong "%s%s is a non-empty string" prefix key))
+                     ((not (lispm-desktop-catalog--line-p val))
+                      (short "%s%s is a string of one line" prefix key))
+                     ((and (eq key :subtitle)
+                           (> (length val) lispm-desktop-catalog-subtitle-length))
+                      (short "%s:subtitle is at most %d characters"
+                             prefix lispm-desktop-catalog-subtitle-length)))))))
+       (when (plist-member lprops :keywords)
+         (lispm-desktop-catalog--keywords-problems (plist-get lprops :keywords) prefix))))))
+
+(defun lispm-desktop-catalog--i18n-problems (i18n)
+  "Return problems in I18N, an item's `:i18n' alist."
+  (if (not (proper-list-p i18n))
+      (list (cons 'error ":i18n is an alist of (LANGUAGE . PROPERTIES)"))
+    (mapcan #'lispm-desktop-catalog--i18n-entry-problems i18n)))
+
 (defun lispm-desktop-catalog-item-problems (item &optional directory)
   "Return what is wrong with ITEM, (ID . PROPERTIES) of a catalog, as a
 list of (SEVERITY . TEXT): SEVERITY `error' when the App Store cannot
@@ -608,6 +661,10 @@ own: nothing is said of it."
          (cond
           ((memq kind lispm-desktop-catalog-kinds)
            (append (lispm-desktop-catalog--common-problems id kind props)
+                   (when (plist-member props :keywords)
+                     (lispm-desktop-catalog--keywords-problems (plist-get props :keywords)))
+                   (when (plist-member props :i18n)
+                     (lispm-desktop-catalog--i18n-problems (plist-get props :i18n)))
                    (lispm-desktop-catalog--package-problems (plist-get props :package) kind)
                    (if (eq kind 'app)
                        (lispm-desktop-catalog--application-problems props)

@@ -258,9 +258,9 @@ it puts the terminal on the frame."
 
 (ert-deftest lispm-desktop-auth-test-pinned-client-release ()
   (require 'lispm-desktop-deps)
-  (should (equal lispm-desktop-deps-auth-version "0.2.10"))
+  (should (equal lispm-desktop-deps-auth-version "0.2.11"))
   (should (equal lispm-desktop-deps-auth-sha256
-                 "cbf11be9aff1b83e390a34992269146b4ed0b39df5eec534a571da044133344c")))
+                 "2f50b565e4f9e8c6e4224470e5b50066d999c41b26f3ed6cea9c342cf937232d")))
 
 (ert-deftest lispm-desktop-auth-test-service-is-installed-automatically ()
   (require 'lispm-auth)
@@ -759,6 +759,41 @@ setup progress window; Focus Mode uses y-or-n-p; setup buffers omit scroll bars.
                      `((visible ,fake-frame)
                        (raise ,fake-frame)
                        (focus ,fake-frame)))))))
+
+(ert-deftest lispm-desktop-auth-test-cancelled-signals-distinct-user-error ()
+  "Startup unlock cancellation signals `lispm-desktop-auth-cancelled' (a `user-error')."
+  (should (memq 'user-error (get 'lispm-desktop-auth-cancelled 'error-conditions)))
+  (let ((noninteractive nil)
+        (lispm-desktop-auth--minibuffer-password nil))
+    (cl-letf (((symbol-function 'lispm-desktop-auth-ensure) (lambda () t))
+              ((symbol-function 'lispm-desktop-auth-ensure-service) (lambda () "/service"))
+              ((symbol-function 'lispm-auth-start-apps) (lambda (_) nil))
+              ((symbol-function 'lispm-auth-start-app) (lambda (_ &optional _) nil))
+              ((symbol-function 'lispm-auth-locked-p) (lambda () t))
+              ((symbol-function 'lispm-auth-store-exists-p) (lambda () t))
+              ((symbol-function 'lispm-auth-app-requires-password-p) (lambda (_) t))
+              ((symbol-function 'lispm-desktop-auth--open-startup-store) #'ignore))
+      (should-error (lispm-desktop-auth-setup) :type 'lispm-desktop-auth-cancelled)
+      (should-error (lispm-desktop-auth-setup) :type 'user-error)
+      (should-error (lispm-desktop-auth-start-lispm) :type 'lispm-desktop-auth-cancelled))))
+
+(ert-deftest lispm-desktop-auth-test-reset-store-translations-and-command ()
+  "Store reset strings translate cleanly and `lispm-desktop-auth-reset-store' delegates."
+  (let ((lispm-desktop-language "zh-Hans")
+        (reset-calls 0))
+    (should (equal (lispm-desktop-auth--tr "C-r resets the store") "C-r 重置密钥库"))
+    (should (equal (lispm-desktop-auth--tr "LispM Auth: store reset cancelled.")
+                   "LispM Auth：已取消重置密钥库。"))
+    (should (equal (lispm-desktop-auth--tr "LispM Auth: the secret store has been reset.")
+                   "LispM Auth：密钥库已重置。"))
+    (cl-letf (((symbol-function 'lispm-desktop-auth-ensure) (lambda () t))
+              ((symbol-function 'lispm-auth-store-exists-p) (lambda () t))
+              ((symbol-function 'lispm-auth-reset-store)
+               (lambda () (setq reset-calls (1+ reset-calls)) t)))
+      (should (lispm-desktop-auth--page-resettable-p '(:stage single :reset t)))
+      (should-not (lispm-desktop-auth--page-resettable-p '(:stage new)))
+      (lispm-desktop-auth-reset-store)
+      (should (= reset-calls 1)))))
 
 (provide 'lispm-desktop-auth-test)
 ;;; lispm-desktop-auth-test.el ends here

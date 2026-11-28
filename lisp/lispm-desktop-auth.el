@@ -66,6 +66,7 @@
 (declare-function lispm-auth-lock "lispm-auth" ())
 (declare-function lispm-auth--auto-lock "lispm-auth" ())
 (declare-function lispm-auth-change-password "lispm-auth" (&optional new-password))
+(declare-function lispm-auth-reset-store "lispm-auth" (&optional confirm))
 (declare-function lispm-auth-set-app-requires-password "lispm-auth" (app required))
 (declare-function lispm-auth--page-logo-file "lispm-auth" ())
 (declare-function lispm-auth--page-read "lispm-auth" (prompt confirm message))
@@ -104,6 +105,10 @@
    (directory-file-name (file-name-directory (or load-file-name buffer-file-name))))
   "The desktop's directory, a checkout of lispm-desktop.")
 
+(define-error 'lispm-desktop-auth-cancelled
+  "LispM Auth store was not opened; startup cancelled"
+  'user-error)
+
 (defconst lispm-desktop-auth--messages
   (list (lispm-desktop-tr-noop "Current password")
         (lispm-desktop-tr-noop "New password")
@@ -116,9 +121,14 @@
         (lispm-desktop-tr-noop "Return verifies the current password.")
         (lispm-desktop-tr-noop "Return confirms")
         (lispm-desktop-tr-noop "Esc cancels")
+        (lispm-desktop-tr-noop "C-r resets the store")
         (lispm-desktop-tr-noop "Type the password.")
         (lispm-desktop-tr-noop "The passwords do not match.  Try again.")
-        (lispm-desktop-tr-noop "Wrong password.  Try again (%d of %d)."))
+        (lispm-desktop-tr-noop "Wrong password.  Try again (%d of %d).")
+        (lispm-desktop-tr-noop "Permanently delete all encrypted API keys and secrets in LispM Auth (conversations and files are untouched; keys must be entered again)?")
+        (lispm-desktop-tr-noop "Type RESET to confirm deleting all LispM Auth secrets:")
+        (lispm-desktop-tr-noop "LispM Auth: store reset cancelled.")
+        (lispm-desktop-tr-noop "LispM Auth: the secret store has been reset."))
   "Messages shown by LispM Auth's password page.")
 
 (defun lispm-desktop-auth--tr (message &rest args)
@@ -141,6 +151,24 @@
   (when (and (not noninteractive) (current-message))
     (let ((message-log-max nil))
       (message nil))))
+
+(defun lispm-desktop-auth--page-resettable-p (page)
+  "Return non-nil when PAGE offers `C-r' to reset the store."
+  (if (plist-member page :reset)
+      (and (plist-get page :reset) t)
+    (and (plist-get page :change) t)))
+
+(defun lispm-desktop-auth--patch-legacy-footer (page)
+  "Return the localized footer string for legacy Auth PAGE."
+  (string-join
+   (delq nil
+         (list (lispm-desktop-tr "Return confirms")
+               (lispm-desktop-tr "Esc cancels")
+               (and (plist-get page :change)
+                    (lispm-desktop-tr "C-p changes the password"))
+               (and (lispm-desktop-auth--page-resettable-p page)
+                    (lispm-desktop-tr "C-r resets the store"))))
+   "        "))
 
 (defun lispm-desktop-auth--patch-legacy-auth ()
   "Equip an older `lispm-auth' client with translation and echo suppression."
@@ -175,15 +203,8 @@
                            'face face))
            str))))
     (when (fboundp 'lispm-auth--page-footer)
-      (advice-add
-       'lispm-auth--page-footer :override
-       (lambda (page)
-         (concat (lispm-desktop-tr "Return confirms")
-                 "        "
-                 (lispm-desktop-tr "Esc cancels")
-                 (when (plist-get page :change)
-                   (concat "        "
-                           (lispm-desktop-tr "C-p changes the password")))))))
+      (advice-add 'lispm-auth--page-footer :override
+                  #'lispm-desktop-auth--patch-legacy-footer))
     (when (fboundp 'lispm-auth--page-lines)
       (advice-add
        'lispm-auth--page-lines :filter-return
@@ -483,12 +504,20 @@ and a keyhole."
                  (`(,cancel-x ,cancel-w ,cancel-label) (plist-get buttons :cancel))
                  (`(,confirm-x ,confirm-w ,confirm-label) (plist-get buttons :confirm))
                  (change (and (plist-get page :change)
-                              (lispm-desktop-tr "C-p changes the password"))))
+                              (lispm-desktop-tr "C-p changes the password")))
+                 (reset (and (lispm-desktop-auth--page-resettable-p page)
+                             (lispm-desktop-tr "C-r resets the store"))))
       (lispm-ui-svg-push-button svg cancel-x button-y palette cancel-label cancel-w)
       (lispm-ui-svg-push-button svg confirm-x button-y palette confirm-label confirm-w)
-      (when change
+      (cond
+       ((and change reset)
         (lispm-ui-svg-content
-         svg change (+ cx margin) button-y 16 muted 'lispm-ui-small)))))
+         svg change (+ cx margin) (- button-y 5) 14 muted 'lispm-ui-small)
+        (lispm-ui-svg-content
+         svg reset (+ cx margin) (+ button-y 9) 14 muted 'lispm-ui-small))
+       ((or change reset)
+        (lispm-ui-svg-content
+         svg (or change reset) (+ cx margin) button-y 16 muted 'lispm-ui-small))))))
 
 (defun lispm-desktop-auth--setup-page-svg (width height page palette)
   "Return an SVG WIDTH by HEIGHT pixels of PAGE as a window on the desktop.
@@ -952,7 +981,8 @@ installation does not ask for a password."
                           (or (not (fboundp 'lispm-auth-store-exists-p))
                               (lispm-auth-store-exists-p))
                           (seq-some #'lispm-auth-app-requires-password-p apps))
-                 (user-error "LispM Auth store was not opened; startup cancelled"))
+                 (signal 'lispm-desktop-auth-cancelled
+                         '("LispM Auth store was not opened; startup cancelled")))
                opened))))))
 
 (defun lispm-desktop-auth-start-lispm ()
@@ -968,7 +998,8 @@ which Control Panels may revoke."
       (when (and (not noninteractive) (not opened)
                  (or (not (fboundp 'lispm-auth-store-exists-p))
                      (lispm-auth-store-exists-p)))
-        (user-error "LispM Auth store was not opened; startup cancelled"))
+        (signal 'lispm-desktop-auth-cancelled
+                '("LispM Auth store was not opened; startup cancelled")))
       opened)))
 
 (defun lispm-desktop-auth-available-p ()
@@ -1188,9 +1219,26 @@ Return `locked' or `no-store'."
          (lispm-desktop-auth--lock-screen)
          'locked)))
 
+(defun lispm-desktop-auth-reset-store ()
+  "Reset LispM's encrypted secret store after double confirmation.
+Conversations and files are left untouched; encrypted API keys and
+secrets are deleted so a new password may be set.  Return `reset',
+`no-store' or `cancelled'."
+  (interactive)
+  (unless (lispm-desktop-auth-available-p)
+    (user-error "%s" (lispm-desktop-tr "LispM Auth is not available.")))
+  (cond ((not (lispm-auth-store-exists-p))
+         (message "%s" (lispm-desktop-tr "No password is set yet."))
+         'no-store)
+        ((not (fboundp 'lispm-auth-reset-store))
+         (user-error "%s" (lispm-desktop-tr "A newer LispM Auth client is required to reset the store.")))
+        ((lispm-auth-reset-store)
+         'reset)
+        (t 'cancelled)))
+
 (defun lispm-desktop-security ()
   "LispM's security settings, chosen in the minibuffer.
-Change or set the password, lock the store now, and say whether the
+Change or set the password, lock or reset the store, and say whether the
 Desktop asks for the password when it starts.  Choices and passwords use
 the native minibuffer; C-g or Done leaves."
   (interactive)
@@ -1209,6 +1257,8 @@ the native minibuffer; C-g or Done leaves."
                            'change))
                (when (and store (not locked))
                  (list (cons (lispm-desktop-tr "Lock Now") 'lock)))
+               (when (and store (fboundp 'lispm-auth-reset-store))
+                 (list (cons (lispm-desktop-tr "Reset Store…") 'reset)))
                (list (cons (format "%s %s"
                                    (if (lispm-auth-app-requires-password-p 'desktop) "[x]" "[ ]")
                                    (lispm-desktop-tr "Ask for the password when the Desktop starts"))
@@ -1226,6 +1276,7 @@ the native minibuffer; C-g or Done leaves."
              (let ((lispm-desktop-auth--minibuffer-password t))
                (lispm-desktop-auth-change-password)))
             ('lock (lispm-desktop-auth-lock))
+            ('reset (lispm-desktop-auth-reset-store))
             ('desktop
              (condition-case err
                  (lispm-auth-set-app-requires-password

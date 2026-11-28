@@ -947,6 +947,8 @@ click all of it."
     ("M-l" . lispm-desktop-browser-focus-address)
     ("M-[" . lispm-browser-back)
     ("M-]" . lispm-browser-forward)
+    ("C-c [" . lispm-browser-back)
+    ("C-c ]" . lispm-browser-forward)
     ("M-r" . lispm-browser-reload)
     ("M-." . lispm-browser-stop)
     ("M-d" . lispm-browser-add-bookmark)
@@ -958,21 +960,36 @@ click all of it."
     ("M-{" . lispm-browser-previous-tab)
     ("M-e" . lispm-browser-extensions-press))
   "The browser's keys, Command keys as Netscape's were where Command is
-Meta: Command-[ and ] go back and forward, Command-D bookmarks the page,
-Command-B edits the bookmarks.  History is Command-Y, as macOS keeps
-Command-H for hiding.  Command-T opens a tab and Command-} and Command-{
-go to the next and the previous, as browsers with tabs do; on the page,
-Command-W closes the tab, see `lispm-desktop-setup-interface'.  Command-E
-presses an extension's button, see `lispm-browser-extensions-press'.")
+Meta: Command-[ and ] go back and forward on graphical frames (`C-c [' and
+`C-c ]' on text terminals), Command-D bookmarks the page, Command-B edits
+the bookmarks.  History is Command-Y, as macOS keeps Command-H for hiding.
+Command-T opens a tab and Command-} and Command-{ go to the next and the
+previous, as browsers with tabs do; on the page, Command-W closes the tab,
+see `lispm-desktop-setup-interface'.  Command-E presses an extension's
+button, see `lispm-browser-extensions-press'.")
+
+(defun lispm-desktop-browser--graphic-only-key-p (key)
+  "Return non-nil when KEY must be disabled on text terminals."
+  (member key '("M-[" "M-]")))
 
 (defun lispm-desktop-browser-bind-keys (map)
-  "Bind `lispm-desktop-browser-keys' in keymap MAP."
+  "Bind `lispm-desktop-browser-keys' in keymap MAP.
+Keys matching `lispm-desktop-browser--graphic-only-key-p' are wrapped in
+`lispm-desktop-graphic-binding' so terminal CSI sequences are untouched."
   (pcase-dolist (`(,key . ,command) lispm-desktop-browser-keys)
-    (keymap-set map key command)))
+    (keymap-set map key
+                (if (lispm-desktop-browser--graphic-only-key-p key)
+                    (lispm-desktop-graphic-binding command)
+                  command))))
 
 (defun lispm-desktop-browser--key (command)
   "Return the key of COMMAND among `lispm-desktop-browser-keys', for a menu."
-  (car (rassq command lispm-desktop-browser-keys)))
+  (let ((tty (lispm-desktop-tty-p)))
+    (seq-some (pcase-lambda (`(,key . ,cmd))
+                (and (eq cmd command)
+                     (not (and tty (lispm-desktop-browser--graphic-only-key-p key)))
+                     key))
+              lispm-desktop-browser-keys)))
 
 (defvar lispm-desktop-browser-address-mode-map
   (let ((map (make-sparse-keymap)))
