@@ -42,8 +42,11 @@ runs, and each MCP server's tools before agents see them:
   data (your files, its memory), a call that can send data out asks
   (~lispm-security-toxic-flows~).
 
-A failing check counts as one that asks, and Security can only tighten LispM's decision, never
-loosen it.  ~lispm-security-guard~ turns it all off, which a scan then reports.
+By default (~lispm-security-guard~ ~sandbox~), the guard follows LispM's Sandbox level
+(~lispm-sandbox-level~): active when the sandbox is on, and off at ~none~, with
+~lispm-security-toxic-flows~ as its toxic-flow sub-option.  Setting ~lispm-security-guard~ to ~t~
+keeps it active at ~none~ too; ~nil~ turns it all off, which a scan then reports.  A failing check
+counts as one that asks, and Security can only tighten LispM's decision, never loosen it.
 
 * Using it
 

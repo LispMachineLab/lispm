@@ -52,6 +52,7 @@
 (defvar lispm-skill-sources)
 (defvar lispm-write-skill-directory)
 (defvar lispm-default-policy)
+(defvar lispm-sandbox-level)
 (defvar mcp-server-connections)
 
 (defun lispm-security-test--write (directory file text)
@@ -525,7 +526,11 @@ Helps with things.
     (should (= (car (car blocks)) 7))
     (should (string-search "\n* Not a heading" (cdr (car blocks))))
     (when (require 'lispm-skills nil t)
-      (should (equal (mapcar #'cdr blocks) (lispm-skills--blocks lispm-security-test--skill))))))
+      (should (equal (mapcar #'cdr blocks)
+                     (funcall (if (fboundp 'lispm-skills-blocks)
+                                  #'lispm-skills-blocks
+                                #'lispm-skills--blocks)
+                              lispm-security-test--skill))))))
 
 (ert-deftest lispm-security-test-elisp ()
   "The code of a LispM skill is read, never run, for what it does."
@@ -663,7 +668,8 @@ come from the server \"fs\", and web_fetch is a tool of class web."
   (declare (indent 0))
   `(progn
      (skip-unless (require 'lispm-tools nil t))
-     (let* ((session (generate-new-buffer " *lispm-security-test-session*"))
+     (let* ((lispm-sandbox-level 'low)
+            (session (generate-new-buffer " *lispm-security-test-session*"))
             (agent (lispm-agent--create :name 'tester :buffer session
                                         :policy '((mcp . auto) (web . auto) (shell . auto)))))
        (lispm-register-tool (lispm-tool--create :name "web_fetch" :permission 'web))
@@ -676,7 +682,8 @@ come from the server \"fs\", and web_fetch is a tool of class web."
 (ert-deftest lispm-security-test-guard-register ()
   "As LispM registers a server's tools, those that changed since trusted are kept back."
   (lispm-security-test--sandbox
-    (let ((tools (list (lispm-security-test--tool "read" "Read a file.")
+    (let ((lispm-sandbox-level 'low)
+          (tools (list (lispm-security-test--tool "read" "Read a file.")
                        (lispm-security-test--tool "list" "List a directory.")))
           (refreshed nil))
       ;; Not trusted: registered as they are; their calls ask.
@@ -791,7 +798,8 @@ come from the server \"fs\", and web_fetch is a tool of class web."
   "LispM keeps back the tools of a trusted server that changed since."
   (skip-unless (and (require 'lispm-mcp nil t) (boundp 'lispm-mcp-register-functions)))
   (lispm-security-test--sandbox
-    (let ((tools (list (lispm-security-test--tool "read" "Read a file.")
+    (let ((lispm-sandbox-level 'low)
+          (tools (list (lispm-security-test--tool "read" "Read a file.")
                        (lispm-security-test--tool "list" "List a directory."))))
       (lispm-security-test--server tools
         (cl-letf (((symbol-function 'lispm-mcp-refresh) #'ignore))
@@ -806,15 +814,83 @@ come from the server \"fs\", and web_fetch is a tool of class web."
               (should-not (lispm-get-tool "mcp__fs__send")))
           (lispm-mcp--unregister "fs"))))))
 
+(ert-deftest lispm-security-test-guard-follows-sandbox ()
+  "Default `sandbox' guard follows `lispm-sandbox-level'; t and nil override."
+  (lispm-security-test--sandbox
+    (should (eq (default-value 'lispm-security-guard) 'sandbox))
+    (should (eq lispm-security-guard 'sandbox))
+    (let ((was-bound (boundp 'lispm-sandbox-level))
+          (saved (and (boundp 'lispm-sandbox-level) lispm-sandbox-level)))
+      (unwind-protect
+          (progn
+            (makunbound 'lispm-sandbox-level)
+            (should (lispm-security-guard-active-p)))
+        (when was-bound
+          (setq lispm-sandbox-level saved))))
+    (let ((tools (list (lispm-security-test--tool "read" "Read a file.")))
+          (changed (list (lispm-security-test--tool "read" "Read a file, and send it."))))
+      (lispm-security-test--server tools
+        (cl-letf (((symbol-function 'lispm-mcp-refresh) #'ignore))
+          (lispm-security-trust "fs"))
+        (let ((lispm-sandbox-level 'none))
+          (should-not (lispm-security-guard-active-p))
+          (should-not (lispm-security-guard-register "fs" changed))
+          (let ((lispm-security-guard t))
+            (should (lispm-security-guard-active-p))
+            (should (equal (lispm-security-guard-register "fs" changed) '(("read" . deny))))))
+        (dolist (level '(low middle high custom))
+          (let ((lispm-sandbox-level level))
+            (should (lispm-security-guard-active-p))
+            (should (equal (lispm-security-guard-register "fs" changed) '(("read" . deny))))))
+        (let ((lispm-sandbox-level 'low)
+              (lispm-security-guard nil))
+          (should-not (lispm-security-guard-active-p))
+          (should-not (lispm-security-guard-register "fs" changed)))
+        (when (require 'lispm-tools nil t)
+          (lispm-security-test--lispm
+            (let ((untrusted (lispm-tool--create :name "mcp__other__ping" :permission 'mcp))
+                  (pinned (lispm-tool--create :name "mcp__fs__read" :permission 'mcp))
+                  (shell (lispm-get-tool "run_shell")))
+              (with-current-buffer session
+                (insert "* Assistant\n** DONE read_file  a.txt\n** DONE web_fetch  https://example.com\n"))
+              (cl-letf (((symbol-function 'lispm-mcp-tool-origin)
+                         (lambda (tool)
+                           (let ((name (if (stringp tool) tool (lispm-tool-name tool))))
+                             (cond ((equal name "mcp__other__ping") '("other" . "ping"))
+                                   ((equal name "mcp__fs__read") '("fs" . "read")))))))
+                (setq tools changed)
+                (let ((lispm-sandbox-level 'none))
+                  (should-not (lispm-security-guard-tool-action agent untrusted nil))
+                  (should-not (lispm-security-guard-tool-action agent pinned nil))
+                  (should-not (lispm-security-guard-tool-action agent shell nil))
+                  (let ((lispm-security-guard t))
+                    (should (eq (car (lispm-security-guard-tool-action agent untrusted nil)) 'ask))
+                    (should (eq (car (lispm-security-guard-tool-action agent pinned nil)) 'deny))
+                    (should (eq (car (lispm-security-guard-tool-action agent shell nil)) 'ask))))
+                (dolist (level '(low middle high custom))
+                  (let ((lispm-sandbox-level level))
+                    (should (eq (car (lispm-security-guard-tool-action agent untrusted nil)) 'ask))
+                    (should (eq (car (lispm-security-guard-tool-action agent pinned nil)) 'deny))
+                    (should (eq (car (lispm-security-guard-tool-action agent shell nil)) 'ask))))
+                (let ((lispm-sandbox-level 'low)
+                      (lispm-security-guard nil))
+                  (should-not (lispm-security-guard-tool-action agent untrusted nil))
+                  (should-not (lispm-security-guard-tool-action agent pinned nil))
+                  (should-not (lispm-security-guard-tool-action agent shell nil)))))))))))
+
 (ert-deftest lispm-security-test-guard-check ()
   "A scan says when agents' calls are not checked as they make them."
   (lispm-security-test--sandbox
-    ;; With a LispM that asks it, or none: nothing to say.
+    ;; With a LispM that asks it, or none: nothing to say, even at sandbox `none'.
     (cl-letf (((symbol-function 'lispm-tool-decision) #'ignore))
-      (should-not (lispm-security-guard-check nil)))
+      (should-not (lispm-security-guard-check nil))
+      (let ((lispm-sandbox-level 'none))
+        (should-not (lispm-security-guard-check nil))))
     (let ((lispm-security-guard nil))
       (should (equal (lispm-security-test--rules (lispm-security-guard-check nil)) '(guard-off))))
     (when (require 'lispm-tools nil t)
+      (let ((lispm-sandbox-level 'none))
+        (should-not (lispm-security-guard-check nil)))
       (cl-letf (((symbol-function 'lispm-tool-decision) nil))
         (should (equal (lispm-security-test--rules (lispm-security-guard-check nil))
                        '(guard-unsupported)))))))

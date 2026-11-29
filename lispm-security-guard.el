@@ -45,6 +45,13 @@
 ;; that fails as one that asks: an error in the guard lets no call
 ;; through.  The guard can only make calls ask or be refused, never let
 ;; through one LispM would ask about or deny.
+;;
+;; By default (`lispm-security-guard' set to `sandbox'), the guard
+;; follows LispM's sandbox level (`lispm-sandbox-level'): active when
+;; the sandbox is on (and when no sandbox variable is bound), and off at
+;; `none'.  Setting `lispm-security-guard' to t keeps it active at
+;; `none' too; nil turns it off, and `lispm-security-toxic-flows'
+;; controls its toxic-flow check.
 
 ;;; Code:
 
@@ -65,11 +72,28 @@
 (declare-function set-auto-mode--from-matching-alist-entry "files"
                   (alist name case-insensitive keep-mode-if-same dir-local))
 
-(defcustom lispm-security-guard t
-  "Non-nil to check the tool calls of LispM's agents as they make them.
-See lispm-security-guard.el."
+(defcustom lispm-security-guard 'sandbox
+  "Whether to check the tool calls of LispM's agents as they make them.
+When `sandbox' (the default), follow `lispm-sandbox-level': active when
+LispM's sandbox is enabled (any level other than `none'), and when
+`lispm-sandbox-level' is not bound; inactive at `none'.  When t, always
+check tool calls even at `none'.  When nil, never check tool calls.
+See `lispm-security-toxic-flows' and lispm-security-guard.el."
   :group 'lispm-security
-  :type 'boolean)
+  :type '(choice (const :tag "Follow LispM's sandbox level" sandbox)
+                 (const :tag "Always on" t)
+                 (const :tag "Off" nil)))
+
+(defun lispm-security-guard-active-p ()
+  "Return non-nil when Security's runtime tool-call guard is active.
+When `lispm-security-guard' is `sandbox', follow `lispm-sandbox-level':
+inactive at `none', active at every other level (and when no sandbox
+variable is bound)."
+  (pcase lispm-security-guard
+    ('nil nil)
+    ('sandbox (or (not (boundp 'lispm-sandbox-level))
+                  (not (eq (symbol-value 'lispm-sandbox-level) 'none))))
+    (_ t)))
 
 (defcustom lispm-security-mend-dir-locals t
   "Non-nil to mend CVE-2026-131959 in this Emacs when the guard loads.
@@ -88,12 +112,11 @@ calls are denied; `ask': its calls ask, saying why."
                  (const :tag "Ask at each call" ask)))
 
 (defcustom lispm-security-toxic-flows t
-  "Non-nil for calls that can send data out to ask in a session that read
-both untrusted content and private data.  The permission classes of
-`lispm-security-untrusted-classes', `lispm-security-private-classes' and
-`lispm-security-outbound-classes' say which calls are which; the tools
-of MCP servers bring untrusted content and can send data out, whatever
-their class."
+  "Non-nil to make outbound calls ask after untrusted and private reads.
+The permission classes of `lispm-security-untrusted-classes',
+`lispm-security-private-classes' and `lispm-security-outbound-classes'
+say which calls are which; the tools of MCP servers bring untrusted
+content and can send data out, whatever their class."
   :group 'lispm-security
   :type 'boolean)
 
@@ -155,7 +178,7 @@ Read what it says now in Security (M-x lispm-security), and trust the server aga
 For `lispm-mcp-register-functions': the tools of a trusted server that
 changed since it was trusted are kept back, or ask (see
 `lispm-security-changed-tools')."
-  (when lispm-security-guard
+  (when (lispm-security-guard-active-p)
     (let ((listed (mapcar #'lispm-security-pins-tool tools)))
       (puthash server listed lispm-security-guard--registered)
       (when-let* ((pin (lispm-security-pin server)))
@@ -173,12 +196,13 @@ Calls are counted when they are checked, approved or not, so that the
 calls a Lisp program makes count too.")
 
 (defvar lispm-security-guard--transcripts (make-hash-table :test #'eq :weakness 'key)
-  "What each session's transcript holds: buffer -> (TICK . SEEN), SEEN as
-in `lispm-security-guard--seen', as of the buffer's modification TICK.")
+  "What each session's transcript holds, keyed by buffer.
+Maps buffer to `(TICK . SEEN)', with SEEN as in
+`lispm-security-guard--seen' as of the buffer's modification TICK.")
 
 (defun lispm-security-guard--kinds (name)
-  "What a call of the tool NAME brings into a session or can do: a list of
-`untrusted', `private' and `outbound'."
+  "Return the flow kinds of a call of tool NAME.
+Returns a subset of `untrusted', `private' and `outbound'."
   (let* ((tool (lispm-get-tool name))
          (class (and tool (lispm-tool-permission tool)))
          (mcp (or (and tool (lispm-security-guard--origin tool))
@@ -194,9 +218,9 @@ in `lispm-security-guard--seen', as of the buffer's modification TICK.")
       (setq seen (plist-put seen kind (append (plist-get seen kind) (list name)))))))
 
 (defun lispm-security-guard--transcript (buffer)
-  "What the calls in the session BUFFER brought into it, as a plist as in
-`lispm-security-guard--seen': those of its calls that ran, whose
-results are in its context."
+  "Return what completed calls in session BUFFER brought into it.
+Formatted as a plist like `lispm-security-guard--seen', counting only
+calls that ran and left results in BUFFER's context."
   (if (not (buffer-live-p buffer))
       nil
     (let ((tick (buffer-chars-modified-tick buffer))
@@ -246,7 +270,7 @@ the data." (lispm-security-guard--names (plist-get read 'untrusted))
 For `lispm-tool-action-functions': nil, or (ask . REASON) or (deny .
 REASON), by the pins of MCP servers and, for calls that can send data
 out, by what AGENT's session has read."
-  (when lispm-security-guard
+  (when (lispm-security-guard-active-p)
     ;; Both are asked: the call counts among the session's either way.
     (when-let* ((answers (delq nil (list (lispm-security-guard--tool tool)
                                          (lispm-security-guard--flow agent tool)))))
@@ -336,7 +360,7 @@ KEEP-MODE-IF-SAME and DIR-LOCAL follow `set-auto-mode--apply-alist'."
   "Findings of whether agents' calls are checked and this Emacs is mended."
   (let (findings)
     (cond
-     ((not lispm-security-guard)
+     ((null lispm-security-guard)
       (push (lispm-security-finding
              'guard-off 'medium "security" "Agents' tool calls are not checked as they make them"
              :detail "`lispm-security-guard' is off: the tools of servers you have not trusted, and \
