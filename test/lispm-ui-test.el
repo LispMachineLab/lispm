@@ -4389,5 +4389,81 @@ nil when SVG is available, and nil in batch mode regardless of SVG."
               ((symbol-function 'image-type-available-p) (lambda (_type) t)))
       (should (lispm-ui-tty-p)))))
 
+(defvar corfu-mode nil)
+(defvar corfu-auto t)
+
+(ert-deftest lispm-ui-test-form-disables-completion-popups-and-focuses-submit ()
+  "Verify `lispm-ui-form-mode' suppresses `corfu-mode' (even when turned on
+from `after-change-major-mode-hook' by `global-corfu-mode') and clears
+`completion-at-point-functions', and `lispm-ui-form-focus-submit' places
+point on the default submit button."
+  (let* ((corfu-mode nil)
+         (corfu-auto t)
+         (completion-at-point-functions (list #'ignore))
+         (submitted nil)
+         (global-on (lambda ()
+                      (setq-local corfu-mode t))))
+    (add-hook 'after-change-major-mode-hook global-on)
+    (unwind-protect
+        (cl-letf (((symbol-function 'corfu-mode)
+                   (lambda (&optional arg)
+                     (setq-local corfu-mode (not (and (numberp arg) (< arg 0)))))))
+          (let ((buf (lispm-ui-form
+                      "Choose Project"
+                      '((project :type choice :label "Project"
+                                 :value "~/agents/"
+                                 :choices (("~/agents/" . "agents (~/agents/)"))))
+                      :on-submit (lambda (vals) (setq submitted vals)))))
+            (unwind-protect
+                (with-current-buffer buf
+                  (should-not corfu-mode)
+                  (should-not corfu-auto)
+                  (should-not completion-at-point-functions)
+                  (lispm-ui-form-focus-submit)
+                  (widget-button-press (point))
+                  (should (equal submitted '((project . "~/agents/")))))
+              (when (buffer-live-p buf)
+                (kill-buffer buf)))))
+      (remove-hook 'after-change-major-mode-hook global-on))))
+
+(ert-deftest lispm-ui-test-file-dialog-directory-only-selection-and-go-to-folder ()
+  "In directory-only mode, Up above row 0 deselects to target the current
+folder, jumping to a folder via `/' or paste leaves no child subfolder
+selected so Return chooses that folder itself, and Shortcuts offers Go to Folder."
+  (lispm-ui-test--with-pictures
+    (let ((sub (file-name-as-directory (expand-file-name "albums" folder)))
+          (root (file-name-as-directory (expand-file-name folder))))
+      (make-directory (expand-file-name "nested" sub) t)
+      (lispm-ui-test--with-file-dialog-keys
+        ;; Up above row 0 deselects `albums' so Return chooses `folder' itself;
+        ;; Down re-selects `albums'.
+        (let ((unread-command-events '(?\C-p return)))
+          (should (equal (lispm-ui-file-dialog :directory folder :predicate #'file-directory-p)
+                         root)))
+        (let ((unread-command-events '(?\C-p ?\C-n return)))
+          (should (equal (lispm-ui-file-dialog :directory folder :predicate #'file-directory-p)
+                         sub)))
+        ;; `/' jumps to `sub' (which itself contains `nested') and Return chooses `sub' itself.
+        (cl-letf (((symbol-function 'read-file-name)
+                   (lambda (_prompt dir &rest _)
+                     (should (equal dir "/"))
+                     sub)))
+          (let ((unread-command-events '(?/ return)))
+            (should (equal (lispm-ui-file-dialog :directory folder :predicate #'file-directory-p)
+                           sub))))
+        ;; Pasting `sub' in directory-only mode also targets `sub' itself on Return.
+        (let ((kill-ring nil))
+          (kill-new sub)
+          (let ((unread-command-events '(?\C-y return)))
+            (should (equal (lispm-ui-file-dialog :directory folder :predicate #'file-directory-p)
+                           sub))))
+        ;; Shortcuts menu includes Go to Folder with `/' key hint.
+        (let ((items (lispm-ui-file-dialog--place-items)))
+          (should (seq-some (lambda (it)
+                              (and (listp it)
+                                   (eq (plist-get it :value) 'prompt)
+                                   (equal (plist-get it :key) "/")))
+                            items)))))))
+
 (provide 'lispm-ui-test)
 ;;; lispm-ui-test.el ends here

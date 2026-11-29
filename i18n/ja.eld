@@ -96,4 +96,5 @@
   ("%d agent" . "%d エージェント")
   ("inbox:%s" . "受信:%s")
   ("Inspect this agent" . "このエージェントを確認")
-  ("Waits on: %s" . "待機先：%s")))
+  ("Waits on: %s" . "待機先：%s")
+  ("Go to Folder…" . "フォルダへ移動…")))

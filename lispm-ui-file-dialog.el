@@ -292,6 +292,9 @@ When REQUIRE-NEW-P is non-nil, return nil if DIALOG already shows that target."
                                (equal (cdr target)
                                       (car (lispm-ui-file-dialog--item dialog)))))))
         (lispm-ui-file-dialog--go dialog (car target) (cdr target))
+        (when (and (null (cdr target))
+                   (lispm-ui-file-dialog--directory-only-p dialog))
+          (lispm-ui-file-dialog--select dialog nil))
         t))))
 
 (defun lispm-ui-file-dialog--paste-path (dialog &optional require-new-p)
@@ -329,7 +332,12 @@ or nil while the dialog stays."
       ('cancel 'cancel)
       ('confirm (lispm-ui-file-dialog--choose dialog))
       ('down (lispm-ui-file-dialog--select dialog (1+ selected)) nil)
-      ('up (lispm-ui-file-dialog--select dialog (max 0 (1- selected))) nil)
+      ('up (lispm-ui-file-dialog--select
+            dialog
+            (if (and (<= selected 0) (lispm-ui-file-dialog--directory-only-p dialog))
+                nil
+              (max 0 (1- selected))))
+           nil)
       ('right (if (nth 2 (lispm-ui-file-dialog--item dialog))
                   (lispm-ui-file-dialog--open dialog)
                 'ignore))
@@ -730,13 +738,23 @@ to the one chosen.  KEYBOARD says the keyboard asked: nothing is held."
                           (lispm-ui-menu-choose (lispm-ui-file-dialog--place-items) (+ fx x) (+ fy y h)))
                       (lispm-ui-file-dialog--menu frame dialog :shortcuts
                                                   (lispm-ui-file-dialog--place-items)))))
-    (lispm-ui-file-dialog--go dialog (plist-get item :value))))
+    (let ((value (plist-get item :value)))
+      (if (eq value 'prompt)
+          (lispm-ui-file-dialog--prompt-path dialog)
+        (lispm-ui-file-dialog--go dialog value)))))
 
 (defun lispm-ui-file-dialog--place-items ()
-  "Return the menu of the usual places."
-  (mapcar (pcase-lambda (`(,name . ,folder))
-            (list :label name :value folder :icon (lispm-ui-file-dialog--folder-icon)))
-          (lispm-ui-file-dialog--places)))
+  "Return the menu of the usual places and Go to Folder."
+  (let ((places (mapcar (pcase-lambda (`(,name . ,folder))
+                          (list :label name :value folder :icon (lispm-ui-file-dialog--folder-icon)))
+                        (lispm-ui-file-dialog--places)))
+        (go-item (list :label (lispm-ui-tr "Go to Folder…")
+                       :key "/"
+                       :value 'prompt
+                       :icon (lispm-ui-file-dialog--folder-icon))))
+    (if places
+        (append places (list 'separator go-item))
+      (list go-item))))
 
 (defun lispm-ui-file-dialog--drag-thumb (frame dialog grab)
   "Drag DIALOG's scroll bar thumb, in FRAME, held GRAB pixels below its top,

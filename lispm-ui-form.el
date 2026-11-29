@@ -171,6 +171,9 @@ of its lines."
 (defvar-local lispm-ui-form--widgets nil
   "Alist (KEY . WIDGET): the first widget of each field shown.")
 
+(defvar-local lispm-ui-form--submit-widget nil
+  "The default submit push-button widget of the form in this buffer, or nil.")
+
 (defvar-local lispm-ui-form--geometry nil
   "Where the form in this buffer is drawn: a plist of pixels.
 :em, the width of the letter n; :left and :outer, the left and right
@@ -238,6 +241,16 @@ default the current buffer: an alist (KEY . WIDGET)."
   "<triple-mouse-1>" #'lispm-ui-form--mouse
   "<triple-drag-mouse-1>" #'lispm-ui-form--mouse)
 
+(defun lispm-ui-form--disable-completion-popups ()
+  "Disable buffer auto-completion popups inside `lispm-ui-form-mode' widgets."
+  (setq-local completion-at-point-functions nil)
+  (dolist (var '(corfu-auto company-idle-delay))
+    (when (boundp var)
+      (set (make-local-variable var) nil)))
+  (dolist (mode '(corfu-mode company-mode completion-preview-mode))
+    (when (and (boundp mode) (symbol-value mode) (fboundp mode))
+      (funcall mode -1))))
+
 (define-derived-mode lispm-ui-form-mode nil "Form"
   "A form: fields to fill in, written as data (see `lispm-ui-form').
 TAB and S-TAB go from field to field, \\[lispm-ui-form-submit] submits it,
@@ -256,6 +269,8 @@ TAB and S-TAB go from field to field, \\[lispm-ui-form-submit] submits it,
   ;; A new line of a text area starts where its panel does, not indented
   ;; under the label beside its first.
   (electric-indent-local-mode -1)
+  (lispm-ui-form--disable-completion-popups)
+  (add-hook 'after-change-major-mode-hook #'lispm-ui-form--disable-completion-popups 90 t)
   (setq-local yank-excluded-properties
               (let ((base (default-value 'yank-excluded-properties)))
                 (append '(face display lispm-ui-form-padding)
@@ -356,6 +371,13 @@ called with no argument in its buffer before it is drawn."
     (goto-char (or (widget-field-start widget) (widget-get widget :from)))))
 
 (defalias 'lispm-ui-form-first-field #'lispm-ui-form--first-field)
+
+(defun lispm-ui-form-focus-submit ()
+  "Move point to the default submit button of the form, or its first field."
+  (if-let* ((widget lispm-ui-form--submit-widget)
+            (pos (widget-get widget :from)))
+      (goto-char pos)
+    (lispm-ui-form--first-field)))
 
 (defun lispm-ui-form-value (key)
   "The value of the field KEY of the form in this buffer, as it is now.
@@ -677,6 +699,7 @@ as it is drawn now."
           widget-field-new nil
           widget-field-last nil
           lispm-ui-form--widgets nil
+          lispm-ui-form--submit-widget nil
           lispm-ui-form--field-at-point nil
           lispm-ui-form--stale nil
           lispm-ui-form--stale-status nil)
@@ -748,14 +771,16 @@ one; of a form applying its changes at once, the one closing it, if any."
     (cond (instant
            (when submit
              (insert (lispm-ui-form--at edge (lispm-ui-form--button-width submit t)))
-             (lispm-ui-form--button submit #'lispm-ui-form-submit t)
+             (setq lispm-ui-form--submit-widget
+                   (lispm-ui-form--button submit #'lispm-ui-form-submit t))
              (insert "\n")))
           (t
            (insert (lispm-ui-form--at edge (+ (lispm-ui-form--button-width cancel nil) gap
                                               (lispm-ui-form--button-width submit t))))
            (lispm-ui-form--button cancel #'lispm-ui-form-cancel)
            (insert (propertize " " 'display `(space :width (,gap))))
-           (lispm-ui-form--button submit #'lispm-ui-form-submit t)
+           (setq lispm-ui-form--submit-widget
+                 (lispm-ui-form--button submit #'lispm-ui-form-submit t))
            (insert "\n")))))
 
 (defun lispm-ui-form--submit-label ()

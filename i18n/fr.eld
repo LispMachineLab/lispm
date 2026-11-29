@@ -96,4 +96,5 @@
   ("%d agent" . ("%d agent" "%d agents"))
   ("inbox:%s" . "réception:%s")
   ("Inspect this agent" . "Inspecter cet agent")
-  ("Waits on: %s" . "Attend : %s")))
+  ("Waits on: %s" . "Attend : %s")
+  ("Go to Folder…" . "Aller au dossier…")))

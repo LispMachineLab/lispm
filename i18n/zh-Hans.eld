@@ -96,4 +96,5 @@
   ("%d agent" . "%d 个智能体")
   ("inbox:%s" . "收件箱:%s")
   ("Inspect this agent" . "查看此智能体")
-  ("Waits on: %s" . "等待：%s")))
+  ("Waits on: %s" . "等待：%s")
+  ("Go to Folder…" . "前往文件夹…")))

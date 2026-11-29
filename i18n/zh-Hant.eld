@@ -96,4 +96,5 @@
   ("%d agent" . "%d 個代理程式")
   ("inbox:%s" . "收件匣:%s")
   ("Inspect this agent" . "檢視此代理程式")
-  ("Waits on: %s" . "等待：%s")))
+  ("Waits on: %s" . "等待：%s")
+  ("Go to Folder…" . "前往資料夾…")))
