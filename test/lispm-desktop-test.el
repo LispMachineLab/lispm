@@ -21984,6 +21984,143 @@ from `global-corfu-modes', and pin `lispm-ui' 0.14.3 and `lispm' 0.26.1."
         (should-not corfu-auto)
         (should-not completion-at-point-functions)))))
 
+(ert-deftest lispm-desktop-test-update-detects-colliding-untracked-files ()
+  "A checkout with an unrelated untracked file updates normally, whereas an
+untracked file colliding with the incoming release's tree is marked kept
+with its target release preserved."
+  (skip-unless (executable-find "git"))
+  (lispm-desktop-test--with-update
+    (pcase-let ((`(,root ,checkout ,work) (lispm-desktop-test--update-repositories)))
+      (unwind-protect
+          (progn
+            (make-directory (expand-file-name "lisp" work) t)
+            (lispm-desktop-test--update-push work "lisp/new-feature.el" "Add new feature")
+            (lispm-desktop-test--update-release work "v0.2.0")
+            ;; Unrelated runtime files never block updates.
+            (with-temp-file (expand-file-name "places.eld" checkout)
+              (insert "()\n"))
+            (let ((clean-result (lispm-desktop-test--update-check checkout)))
+              (should (eq (plist-get clean-result :state) 'update))
+              (should (equal (plist-get clean-result :release) "v0.2.0")))
+            ;; Colliding untracked target path is detected upfront during check.
+            (make-directory (expand-file-name "lisp" checkout) t)
+            (with-temp-file (expand-file-name "lisp/new-feature.el" checkout)
+              (insert ";; local draft\n"))
+            (let ((dirty-result (lispm-desktop-test--update-check checkout)))
+              (should (eq (plist-get dirty-result :state) 'kept))
+              (should (equal (plist-get dirty-result :reason) "has changes of its own"))
+              (should (equal (plist-get dirty-result :release) "v0.2.0"))
+              (setq lispm-desktop-update--results (list dirty-result))
+              (should (equal (lispm-desktop-update-kept-releases) (list dirty-result)))))
+        (delete-directory root t)))))
+
+(ert-deftest lispm-desktop-test-update-dirty-warns-and-spawns-clean-agent ()
+  "Dirty checkouts never display as up to date; Software Update warns and
+offers Clean, which opens an agent session in the common root and submits
+a cleanup prompt."
+  (lispm-desktop-test--with-update
+    (let* ((kept (list '(:name "LispM Desktop" :directory "/tmp/lispm-home/lispm-desktop/"
+                         :state kept :reason "has changes of its own"
+                         :release "v0.28.3" :from "1111111aaaa" :to "2222222bbbb")
+                       '(:name "LispM Agent" :directory "/tmp/lispm-home/lispm-agent/"
+                         :state kept :reason "has commits of its own"
+                         :release "v0.26.1" :from "3333333cccc" :to "4444444dddd")))
+           (closed nil)
+           (activated nil)
+           (opened nil)
+           (submitted nil)
+           (alert-args nil)
+           (said nil))
+      (setq lispm-desktop-update--checked (current-time)
+            lispm-desktop-update--results kept)
+      ;; 1. Control Panel status warns instead of claiming LispM is up to date.
+      (with-temp-buffer
+        (lispm-desktop-settings--update-status)
+        (let ((text (buffer-string))
+              (labels (delq nil
+                            (mapcar (lambda (pos)
+                                      (get-text-property pos 'lispm-ui-label))
+                                    (number-sequence (point-min) (max (point-min) (1- (point-max))))))))
+          (should-not (string-search "up to date" text))
+          (should (string-search "Local changes prevent updating; clean them before updating." text))
+          (should (string-search "LispM Desktop 0.28.3" text))
+          (should (string-search "LispM Agent 0.26.1" text))
+          (should (member "Clean…" labels))))
+      ;; 2. Update Now offers the caution alert and Clean spawns the agent task.
+      (let ((agent-buf (generate-new-buffer " *test-clean-agent*"))
+            (lispm-desktop-apps '((editor :name "Emacs"))))
+        (unwind-protect
+            (cl-letf (((symbol-function 'lispm-desktop-update-check)
+                       (lambda (&optional callback)
+                         (when callback (funcall callback nil))))
+                      ((symbol-function 'run-at-time)
+                       (lambda (_secs _repeat fn &rest args)
+                         (apply fn args)))
+                      ((symbol-function 'lispm-ui-popup-available-p) #'always)
+                      ((symbol-function 'lispm-ui-alert)
+                       (lambda (icon title buttons &optional detail)
+                         (setq alert-args (list icon title buttons detail))
+                         'clean))
+                      ((symbol-function 'message)
+                       (lambda (fmt &rest args)
+                         (push (apply #'format fmt args) said)))
+                      ((symbol-function 'lispm-desktop-settings--shown-p)
+                       (lambda (panel) (eq panel 'update)))
+                      ((symbol-function 'lispm-desktop-app-window-close)
+                       (lambda (id) (push id closed)))
+                      ((symbol-function 'lispm-desktop-apps-activate)
+                       (lambda (app) (push app activated)))
+                      ((symbol-function 'lispm-agents-available)
+                       (lambda () '((lispm :name "LispM"))))
+                      ((symbol-function 'lispm-agents-new)
+                       (lambda (agent dir)
+                         (setq opened (list agent dir))
+                         agent-buf))
+                      ((symbol-function 'lispm-agents-submit-to-buffer)
+                       (lambda (buf prompt)
+                         (setq submitted (list buf prompt)))))
+              (lispm-desktop-update-now)
+              (should-not (seq-some (lambda (m) (string-search "up to date" m)) said))
+              (should (eq (nth 0 alert-args) 'caution))
+              (should (equal (nth 1 alert-args)
+                             "Local changes prevent updating; clean them before updating."))
+              (should (eq (nth 2 (assoc "Clean…" (nth 2 alert-args))) 'default))
+              (should (equal closed '(system)))
+              (should (equal activated '(editor)))
+              (should (equal opened '(lispm "/tmp/lispm-home/")))
+              (should (eq (car submitted) agent-buf))
+              (should (string-search "LispM Desktop" (cadr submitted)))
+              (should (string-search "v0.28.3" (cadr submitted)))
+              (should (string-search "LispM Agent" (cadr submitted)))
+              (should (string-search "v0.26.1" (cadr submitted)))
+              (should (string-search "(lispm-desktop-update-now)" (cadr submitted)))
+              ;; 3. Partial updates also disclose skipped dirty checkouts and offer Clean.
+              (setq lispm-desktop-update--results
+                    (cons '(:name "LispM UI" :directory "/tmp/lispm-home/lispm-ui/"
+                            :state update :release "v0.14.3" :from "5555555" :to "6666666"
+                            :changes ("Polish forms"))
+                          kept)
+                    alert-args nil)
+              (cl-letf (((symbol-function 'lispm-ui-alert)
+                         (lambda (icon title buttons &optional detail)
+                           (setq alert-args (list icon title buttons detail))
+                           'later))
+                        ((symbol-function 'lispm-desktop-update--app) #'ignore))
+                (lispm-desktop-update--offer t)
+                (should (assoc "Clean…" (nth 2 alert-args)))
+                (should (assoc "Restart" (nth 2 alert-args)))
+                (should (string-search "Skipped because of local changes" (nth 3 alert-args))))
+              ;; 4. Show Log lists blocked checkouts safely even with short hashes.
+              (cl-letf (((symbol-function 'pop-to-buffer) #'ignore))
+                (lispm-desktop-update-show-log))
+              (with-current-buffer lispm-desktop-update-log-buffer-name
+                (should (string-search "Blocked by local changes" (buffer-string)))
+                (should (string-search "LispM Desktop 0.28.3  1111111..2222222" (buffer-string))))
+              (when (get-buffer lispm-desktop-update-log-buffer-name)
+                (kill-buffer lispm-desktop-update-log-buffer-name)))
+          (when (buffer-live-p agent-buf)
+            (kill-buffer agent-buf)))))))
+
 (provide 'lispm-desktop-test)
 ;;; lispm-desktop-test.el ends here
 

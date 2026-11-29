@@ -76,6 +76,7 @@
 (require 'lispm-desktop-i18n)
 (require 'lispm-desktop-store-installer)
 (require 'lispm-desktop-update-safety)
+(require 'lispm-desktop-update-clean)
 (require 'lispm-ui-frp)
 (require 'lispm-exec)
 
@@ -489,7 +490,9 @@ Such a checkout is fetched down to the release before its own, see
          (shallow nil)
          (own nil)
          (exclude nil)
-         (release nil))
+         (release nil)
+         (untracked nil)
+         (ignore-case nil))
     (cl-flet ((stop (state reason)
                 (plist-put (plist-put result :state state) :reason reason)))
       (lispm-desktop-update--git-steps
@@ -532,9 +535,25 @@ Such a checkout is fetched down to the release before its own, see
          (,(lambda () (list "merge-base" "--is-ancestor" "HEAD" release))
           . ,(lambda (output _errors)
                (or (and output t) (stop 'kept (lispm-desktop-tr-noop "has commits of its own")))))
-         (("status" "--porcelain" "--untracked-files=no")
+         (("status" "--porcelain" "--untracked-files=no" "--ignore-submodules=none")
           . ,(lambda (output _errors)
                (or (equal output "") (stop 'kept (lispm-desktop-tr-noop "has changes of its own")))))
+         (("-c" "core.quotePath=false" "ls-files" "--others")
+          . ,(lambda (output _errors)
+               (setq untracked (and output (not (equal output ""))
+                                    (split-string output "\n" t)))
+               t))
+         (,(lambda () (and untracked '("config" "--bool" "core.ignorecase")))
+          . ,(lambda (output _errors)
+               (setq ignore-case (equal output "true"))
+               t))
+         (,(lambda () (and untracked
+                           (list "-c" "core.quotePath=false"
+                                 "ls-tree" "-r" "--name-only" "--full-tree" release)))
+          . ,(lambda (output _errors)
+               (if (lispm-desktop-update--tree-collision-p output untracked ignore-case)
+                   (stop 'kept (lispm-desktop-tr-noop "has changes of its own"))
+                 t)))
          (,(lambda () (list "log" "--first-parent" "--format=%s%x1f%b%x1e" (concat "HEAD.." release)))
           . ,(lambda (output _errors)
                (setq result (plist-put result :changes (lispm-desktop-update--changes output)))
@@ -674,7 +693,7 @@ LispM speaks."
                                        (lispm-desktop-update-title update) count))))
              updates "; "))
 
-(defun lispm-desktop-update--kept-releases ()
+(defun lispm-desktop-update-kept-releases ()
   "Return kept checkouts from the last check that have a newer release."
   (seq-filter
    (lambda (result)
@@ -685,6 +704,8 @@ LispM speaks."
             from to
             (not (equal from to)))))
    lispm-desktop-update--results))
+
+(defalias 'lispm-desktop-update--kept-releases #'lispm-desktop-update-kept-releases)
 
 (defun lispm-desktop-update--announce (updates)
   "Tell of UPDATES, found by a check of Software Update's own, once.
@@ -700,20 +721,13 @@ releases once."
               (message (lispm-desktop-tr "Software Update: %s; installed when LispM quits.")
                        (lispm-desktop-update--summary updates))
             (run-with-idle-timer 2 nil #'lispm-desktop-update--offer nil))))
-    (when-let* ((kept (lispm-desktop-update--kept-releases))
+    (when-let* ((kept (lispm-desktop-update-kept-releases))
                 (commits (mapcar (lambda (result) (plist-get result :to)) kept)))
       (unless (equal commits lispm-desktop-update--announced-kept)
         (setq lispm-desktop-update--announced-kept commits)
         (message "%s: %s"
                  (lispm-desktop-tr "Software Update")
-                 (mapconcat (lambda (result)
-                              (let ((reason (plist-get result :reason)))
-                                (if (stringp reason)
-                                    (format "%s (%s)"
-                                            (lispm-desktop-update-title result)
-                                            (lispm-desktop-tr reason))
-                                  (lispm-desktop-update-title result))))
-                            kept "; "))))))
+                 (lispm-desktop-update--kept-summary kept))))))
 
 ;;;; Installing
 
@@ -899,58 +913,70 @@ An update to LispM.app quits LispM; install.sh opens it again when done."
 (defun lispm-desktop-update--offer (asked)
   "Ask whether to restart into the updates found, ASKED for or not.
 Restarting is the default only when asked for: a check of Software
-Update's own may come up while you type.  This runs from a timer, where
-C-g is let quit the alert."
-  (when-let* ((updates (append (lispm-desktop-update-updates)
-                               (and asked (lispm-desktop-update-restarts)))))
-    (with-local-quit
-      (cond
-       ((and (fboundp 'lispm-desktop-assistant--focus-mode-p)
-             (lispm-desktop-assistant--focus-mode-p))
-        (if (or (active-minibuffer-window) (not asked))
-            (message (lispm-desktop-tr "Software Update: %s; restart LispM to install it (M-x lispm-desktop-update-restart).")
-                     (lispm-desktop-update--summary updates))
-          (when (let ((use-dialog-box nil))
-                  (y-or-n-p
-                   (if (fboundp 'lispm-desktop-assistant--tr-status)
-                       (lispm-desktop-assistant--tr-status
-                        "Install LispM updates (%s) now? "
-                        (lispm-desktop-update--summary updates))
-                     (format "Install LispM updates (%s) now? "
-                             (lispm-desktop-update--summary updates)))))
-            (lispm-desktop-update-restart))))
-       ((or (active-minibuffer-window) (not (fboundp 'lispm-ui-popup-available-p))
-            ;; Without its window, the alert asks in the minibuffer, where
-            ;; a key typed meanwhile would answer.
-            (and (not asked) (not (lispm-ui-popup-available-p))))
-        (message (lispm-desktop-tr "Software Update: %s; restart LispM to install it (M-x lispm-desktop-update-restart).")
-                 (lispm-desktop-update--summary updates)))
-       (t
-        (let ((title (lispm-desktop-tr-n "An update to LispM is ready." "Updates to LispM are ready."
-                                         (length updates)))
-              (buttons `((,(lispm-desktop-tr "Later") later cancel)
-                         (,(lispm-desktop-tr "Restart") restart ,(and asked 'default))))
-              (detail (if (lispm-desktop-update-needs-installer-p)
-                          (lispm-desktop-tr "%s.  LispM quits for install.sh to make LispM.app again, and opens when it is done."
-                                            (lispm-desktop-update--summary updates))
-                        (lispm-desktop-tr-n
-                         "%s.  Restarting installs it; terminals and agents stop, and their sessions can be resumed."
-                         "%s.  Restarting installs them; terminals and agents stop, and their sessions can be resumed."
-                         (length updates) (lispm-desktop-update--summary updates)))))
-          (when (eq 'restart
-                    (if (and (not (lispm-ui-popup-available-p))
-                             (not (display-graphic-p))
-                             (fboundp 'lispm-desktop-assistant--tty-alert))
-                        (lispm-desktop-assistant--tty-alert 'note title buttons detail)
-                      (lispm-ui-alert 'note title buttons detail)))
-            (lispm-desktop-update-restart))))))))
+Update's own may come up while you type.  When ASKED and local changes
+block every update, warn and offer Clean instead."
+  (let ((updates (append (lispm-desktop-update-updates)
+                         (and asked (lispm-desktop-update-restarts))))
+        (kept (lispm-desktop-update-kept-releases)))
+    (cond
+     ((null updates)
+      (when (and asked kept)
+        (lispm-desktop-update--offer-kept kept)))
+     (t
+      (with-local-quit
+        (cond
+         ((and (fboundp 'lispm-desktop-assistant--focus-mode-p)
+               (lispm-desktop-assistant--focus-mode-p))
+          (if (or (active-minibuffer-window) (not asked))
+              (message (lispm-desktop-tr "Software Update: %s; restart LispM to install it (M-x lispm-desktop-update-restart).")
+                       (lispm-desktop-update--summary updates))
+            (when (let ((use-dialog-box nil))
+                    (y-or-n-p
+                     (if (fboundp 'lispm-desktop-assistant--tr-status)
+                         (lispm-desktop-assistant--tr-status
+                          "Install LispM updates (%s) now? "
+                          (lispm-desktop-update--summary updates))
+                       (format "Install LispM updates (%s) now? "
+                               (lispm-desktop-update--summary updates)))))
+              (lispm-desktop-update-restart))))
+         ((or (active-minibuffer-window) (not (fboundp 'lispm-ui-popup-available-p))
+              ;; Without its window, the alert asks in the minibuffer, where
+              ;; a key typed meanwhile would answer.
+              (and (not asked) (not (lispm-ui-popup-available-p))))
+          (message (lispm-desktop-tr "Software Update: %s; restart LispM to install it (M-x lispm-desktop-update-restart).")
+                   (lispm-desktop-update--summary updates)))
+         (t
+          (let* ((title (lispm-desktop-tr-n "An update to LispM is ready." "Updates to LispM are ready."
+                                            (length updates)))
+                 (buttons `((,(lispm-desktop-tr "Later") later cancel)
+                            ,@(when kept
+                                `((,(lispm-desktop-tr "Clean…") clean)))
+                            (,(lispm-desktop-tr "Restart") restart ,(and asked 'default))))
+                 (base (if (lispm-desktop-update-needs-installer-p)
+                           (lispm-desktop-tr "%s.  LispM quits for install.sh to make LispM.app again, and opens when it is done."
+                                             (lispm-desktop-update--summary updates))
+                         (lispm-desktop-tr-n
+                          "%s.  Restarting installs it; terminals and agents stop, and their sessions can be resumed."
+                          "%s.  Restarting installs them; terminals and agents stop, and their sessions can be resumed."
+                          (length updates) (lispm-desktop-update--summary updates))))
+                 (detail (if kept
+                             (concat base "\n\n"
+                                     (lispm-desktop-tr
+                                      "Skipped because of local changes: %s.  Clean them before updating all parts."
+                                      (lispm-desktop-update--kept-summary kept)))
+                           base)))
+            (pcase (lispm-desktop-update--alert 'note title buttons detail)
+              ('restart (lispm-desktop-update-restart))
+              ('clean (lispm-desktop-update-clean-with-agent kept)))))))))))
 
 (defun lispm-desktop-update-now ()
-  "Check for updates at once, then offer to restart into those found."
+  "Check for updates at once, then offer to restart or clean dirty checkouts."
   (interactive)
   (lispm-desktop-update-check
    (lambda (updates)
-     (if (or updates (lispm-desktop-update-restarts))
+     (if (or updates
+             (lispm-desktop-update-restarts)
+             (lispm-desktop-update-kept-releases))
          ;; Out of the process sentinel calling this, which reads no input.
          (run-at-time 0 nil #'lispm-desktop-update--offer t)
        (message (if (seq-find (lambda (result) (eq (plist-get result :state) 'failed))
@@ -993,18 +1019,33 @@ C-g is let quit the alert."
 Update installed, the latest first."
   (interactive)
   (with-current-buffer (get-buffer-create lispm-desktop-update-log-buffer-name)
-    (let ((inhibit-read-only t))
+    (let ((inhibit-read-only t)
+          (updates (lispm-desktop-update-updates))
+          (kept (lispm-desktop-update-kept-releases)))
       (erase-buffer)
-      (when-let* ((updates (lispm-desktop-update-updates)))
+      (when updates
         (insert (propertize (concat (lispm-desktop-tr "Ready to install") "\n\n") 'face 'bold))
         (dolist (update updates)
           (insert (propertize (format "%s  %s..%s\n" (lispm-desktop-update-title update)
-                                      (substring (plist-get update :from) 0 7)
-                                      (substring (plist-get update :to) 0 7))
+                                      (lispm-desktop-update--short-rev (plist-get update :from))
+                                      (lispm-desktop-update--short-rev (plist-get update :to)))
                               'face 'bold))
           (dolist (change (plist-get update :changes))
             (insert "  " change "\n"))
+          (insert "\n")))
+      (when kept
+        (insert (propertize (concat (lispm-desktop-tr "Blocked by local changes") "\n\n") 'face 'bold))
+        (dolist (result kept)
+          (insert (propertize (format "%s  %s..%s"
+                                      (lispm-desktop-update-title result)
+                                      (lispm-desktop-update--short-rev (plist-get result :from))
+                                      (lispm-desktop-update--short-rev (plist-get result :to)))
+                              'face 'bold))
+          (when-let* ((reason (plist-get result :reason)))
+            (insert "  (" (lispm-desktop-tr reason) ")"))
           (insert "\n"))
+        (insert "\n"))
+      (when (or updates kept)
         (insert (propertize (concat (lispm-desktop-tr "Installed") "\n\n") 'face 'bold)))
       (if (null lispm-desktop-update--log)
           (insert (lispm-desktop-tr "Software Update has installed nothing yet.") "\n")

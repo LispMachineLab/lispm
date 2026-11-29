@@ -2356,11 +2356,31 @@ while it checks."
          (lispm-desktop-loading-stop lispm-desktop-settings--update-loading)
          (setq lispm-desktop-settings--update-loading nil))))
 
+(defun lispm-desktop-settings--update-kept (kept)
+  "Insert the warning and Clean button for KEPT checkouts blocking updates."
+  (lispm-desktop-settings--paragraph
+   (lispm-desktop-tr "Local changes prevent updating; clean them before updating."))
+  (dolist (result kept)
+    (insert (lispm-desktop-settings--indent)
+            (propertize (lispm-desktop-update-title result) 'face 'bold))
+    (when-let* ((reason (plist-get result :reason)))
+      (insert (propertize (concat " — " (lispm-desktop-tr reason)) 'face 'shadow)))
+    (insert "\n"))
+  (insert (lispm-desktop-settings--indent))
+  (lispm-desktop-settings--button
+   (lispm-desktop-tr "Clean…") #'lispm-desktop-update-clean-with-agent
+   (lispm-desktop-tr "Start an agent task to inspect and clean local changes"))
+  (insert "  "
+          (propertize (lispm-desktop-tr "starts an agent task to clean local changes")
+                      'face 'shadow)
+          "\n"))
+
 (defun lispm-desktop-settings--update-status ()
   "Insert what Software Update is doing, or found last: a line telling it,
 or a line an update, Restart to Update after them."
   (let* ((updates (lispm-desktop-update-updates))
          (pending (append updates (lispm-desktop-update-restarts)))
+         (kept (lispm-desktop-update-kept-releases))
          (failed (seq-filter (lambda (result) (eq (plist-get result :state) 'failed))
                              (lispm-desktop-update-results)))
          (checked (lispm-desktop-update-last-check)))
@@ -2389,7 +2409,12 @@ or a line an update, Restart to Update after them."
                                       (lispm-desktop-tr "or as LispM quits"))
                                      (t (lispm-desktop-tr "or later, from here")))
                                'face 'shadow)
-              "\n"))
+              "\n")
+      (when kept
+        (insert "\n")
+        (lispm-desktop-settings--update-kept kept)))
+     (kept
+      (lispm-desktop-settings--update-kept kept))
      (failed
       (dolist (result failed)
         (lispm-desktop-settings--note
