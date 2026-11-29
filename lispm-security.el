@@ -4,7 +4,7 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm-security
-;; Version: 0.5.1
+;; Version: 0.5.2
 ;; Package-Requires: ((emacs "30.1") (lispm-ui "0.12.0"))
 ;; Keywords: tools, processes
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
@@ -58,10 +58,13 @@
 ;;   scan uses what was last looked up.
 ;;
 ;; While LispM's agents work, the guard (lispm-security-guard.el) checks
-;; their tool calls before they run: the tools of a server the user has
-;; not trusted ask, those that changed since are kept back and denied,
-;; and calls that can send data out ask in a session that has read both
-;; untrusted content and private data.
+;; their tool calls before they run when LispM's sandbox is on
+;; (`lispm-security-guard' defaults to `sandbox', following
+;; `lispm-sandbox-level' and off at `none'): the tools of a server the
+;; user has not trusted ask, those that changed since are kept back and
+;; denied, and calls that can send data out ask in a session that has
+;; read both untrusted content and private data
+;; (`lispm-security-toxic-flows').
 ;;
 ;; What a scan finds are findings: plists with a rule, a severity, the
 ;; item they are about, where, and what to do.  The user may trust a
@@ -186,9 +189,8 @@ Only the user does: no agent's tool calls this."
               (cons key (remove key (lispm-security-state :ignored))))))
 
 (defun lispm-security-counts (&optional findings)
-  "How many of FINDINGS, by default the last scan's not set aside, are of
-each severity: an alist (SEVERITY . COUNT), the severities with none
-left out."
+  "Count FINDINGS, or the last scan's active findings, by severity.
+Return an alist of `(SEVERITY . COUNT)', omitting severities with none."
   (let ((findings (or findings (seq-remove #'lispm-security-ignored-p lispm-security-findings))))
     (delq nil (mapcar (lambda (severity)
                         (let ((count (seq-count (lambda (finding) (eq (plist-get finding :severity) severity))
@@ -356,8 +358,9 @@ OSV knows it by."
             (or (lispm-security-read-data (lispm-security-file "state.eld")) (list :pins nil)))))
 
 (defun lispm-security-state (key)
-  "What Security keeps under KEY: :pins (see lispm-security-pins.el) or
-:ignored, the keys of the findings the user set aside."
+  "Return what Security keeps under KEY.
+KEY is `:pins' (see lispm-security-pins.el) or `:ignored', the keys of
+the findings the user set aside."
   (plist-get (lispm-security--state) key))
 
 (defun lispm-security-state-put (key value)
@@ -381,8 +384,9 @@ fails never ends a scan.  Returns (VALUE . FINDINGS)."
                                             (error-message-string err))))))))
 
 (defun lispm-security-inventory ()
-  "What the agents of this Emacs are given, as a list of items, and the
-findings of the parts that could not be read: (ITEMS . FINDINGS)."
+  "Return `(ITEMS . FINDINGS)' for what the agents of this Emacs are given.
+ITEMS lists the discovered items, and FINDINGS reports parts that could
+not be read."
   (let ((lispm-security-unreadable nil)
         (lispm-security--npx-index nil)
         items findings)
