@@ -39,6 +39,7 @@
 
 (declare-function lispm-desktop-main-area-show-terminal "lispm-desktop-interface" (buffer))
 (declare-function lispm-desktop-terminal-buffer-p "lispm-desktop-interface" (buffer))
+(declare-function treemacs-current-visibility "treemacs-scope" ())
 (declare-function treemacs-get-local-buffer "treemacs-scope" ())
 (declare-function treemacs-get-local-window "treemacs-scope" ())
 (declare-function treemacs-select-window "treemacs" (&optional arg))

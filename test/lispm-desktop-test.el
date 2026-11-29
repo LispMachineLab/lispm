@@ -5967,6 +5967,8 @@ when none is given; with one, the choice is saved."
 (defvar lispm-sandbox-srt-version)
 (defvar lispm-sandbox-change-hook)
 (defvar lispm-sandbox-custom)
+(defvar lispm-security-guard)
+(defvar lispm-security-toxic-flows)
 
 (defmacro lispm-desktop-test--with-sandbox (&rest body)
   "Run BODY with a stand-in for LispM Agent's sandbox, at level none.
@@ -6663,6 +6665,12 @@ group boxes' titles and the push buttons'."
                             'lispm-ui-plain)
          (lispm-ui-image-of (lispm-ui-radio t nil nil))))
 
+(defun lispm-desktop-test--check-box-on-p (label)
+  "Return non-nil when the enabled check box LABEL of the current panel is checked."
+  (when-let* ((button (lispm-desktop-test--settings-button label)))
+    (equal (get-text-property (button-start button) 'lispm-ui-plain)
+           (lispm-ui-image-of (lispm-ui-check-box t nil nil 2)))))
+
 (ert-deftest lispm-desktop-test-settings-sandbox-panel ()
   "The Sandbox panel offers the four levels with what each allows; choosing
 one sets it for later starts too.  A level chosen elsewhere, srt's
@@ -6793,6 +6801,75 @@ rules show, each with what changes it, and what is wrong with them."
           (setq lispm-sandbox-level 'high)
           (run-hooks 'lispm-sandbox-change-hook)
           (should-not (string-search "Custom Rules" (lispm-desktop-test--settings-text))))))))
+
+(ert-deftest lispm-desktop-test-settings-sandbox-security-guard ()
+  "When `lispm-security-guard' is installed, the Sandbox panel displays the
+subordinate Tool Call Guard and toxic-flow checkboxes, reflects inactive
+state at None and active state at Low, and saves toggles cleanly."
+  (skip-unless (image-type-available-p 'svg))
+  (lispm-desktop-test--with-sandbox
+    (let ((lispm-desktop-finder-folders nil)
+          (enable-theme-functions nil)
+          (lispm-desktop-update-changed-hook nil)
+          (lispm-desktop-startup-changed-hook nil)
+          (lispm-security-guard 'sandbox)
+          (lispm-security-toxic-flows t)
+          (saved nil)
+          (guard-label "Check MCP server tool pins and changes")
+          (flow-label "Ask before outbound calls after reading untrusted and private data"))
+      (cl-letf (((symbol-function 'lispm-desktop-settings--sandbox-guard-p) #'always)
+                ((symbol-function 'lispm-security-guard-active-p)
+                 (lambda ()
+                   (pcase lispm-security-guard
+                     ('nil nil)
+                     ('sandbox (not (eq lispm-sandbox-level 'none)))
+                     (_ t))))
+                ((symbol-function 'customize-save-variable)
+                 (lambda (variable value &rest _)
+                   (push (cons variable value) saved)
+                   (set variable value))))
+        (lispm-desktop-setup-settings)
+        (with-current-buffer (lispm-desktop-settings-select 'sandbox)
+          ;; At `none' with default `sandbox': guard is unchecked and child flow option is disabled.
+          (let ((text (lispm-desktop-test--settings-text)))
+            (should (string-search "Tool Call Guard" text))
+            (should (string-search guard-label text))
+            (should (string-search flow-label text)))
+          (should (lispm-desktop-test--settings-button guard-label))
+          (should-not (lispm-desktop-test--check-box-on-p guard-label))
+          (should-not (lispm-desktop-test--settings-button flow-label))
+          ;; Switching Sandbox Level to `Low' activates both checkboxes immediately.
+          (button-activate (lispm-desktop-test--settings-button "Low"))
+          (should (eq lispm-sandbox-level 'low))
+          (should (lispm-desktop-test--check-box-on-p guard-label))
+          (should (lispm-desktop-test--settings-button flow-label))
+          (should (lispm-desktop-test--check-box-on-p flow-label))
+          ;; Toggling child toxic-flows checkbox saves cleanly while keeping guard active.
+          (button-activate (lispm-desktop-test--settings-button flow-label))
+          (should (equal (car saved) '(lispm-security-toxic-flows . nil)))
+          (should-not (lispm-desktop-test--check-box-on-p flow-label))
+          (button-activate (lispm-desktop-test--settings-button flow-label))
+          (should (equal (car saved) '(lispm-security-toxic-flows . t)))
+          (should (lispm-desktop-test--check-box-on-p flow-label))
+          ;; Toggling guard off at `Low' sets `lispm-security-guard' to nil and disables child.
+          (button-activate (lispm-desktop-test--settings-button guard-label))
+          (should (equal (car saved) '(lispm-security-guard . nil)))
+          (should-not (lispm-desktop-test--check-box-on-p guard-label))
+          (should-not (lispm-desktop-test--settings-button flow-label))
+          ;; Toggling guard back on at `Low' restores `sandbox'.
+          (button-activate (lispm-desktop-test--settings-button guard-label))
+          (should (equal (car saved) '(lispm-security-guard . sandbox)))
+          (should (lispm-desktop-test--check-box-on-p guard-label))
+          ;; Switching to `None' deactivates `sandbox'; clicking guard overrides to `t'.
+          (button-activate (lispm-desktop-test--settings-button "None"))
+          (should-not (lispm-desktop-test--check-box-on-p guard-label))
+          (button-activate (lispm-desktop-test--settings-button guard-label))
+          (should (equal (car saved) '(lispm-security-guard . t)))
+          (should (lispm-desktop-test--check-box-on-p guard-label))
+          (should (lispm-desktop-test--check-box-on-p flow-label))
+          (button-activate (lispm-desktop-test--settings-button guard-label))
+          (should (equal (car saved) '(lispm-security-guard . sandbox)))
+          (should-not (lispm-desktop-test--check-box-on-p guard-label)))))))
 
 (ert-deftest lispm-desktop-test-control-panels-folder ()
   "The Control Panels folder is a Finder folder of a control panel each, a

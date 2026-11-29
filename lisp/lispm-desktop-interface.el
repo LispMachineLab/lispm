@@ -174,6 +174,19 @@ This is the `display-buffer-alist' condition keeping sessions on the left."
                    (lispm-desktop-main-area--window-p (selected-window))
                    (not (get-buffer-window buffer)))))))
 
+(defun lispm-desktop-main-area--full-frame-buffer-p (buffer)
+  "Return non-nil when BUFFER owns its frame instead of a main-area column.
+Password, installer and setup screens cover the whole frame and must never
+be routed into the file column beside a session."
+  (let ((mode (buffer-local-value 'major-mode buffer)))
+    (or (member (buffer-name buffer)
+                '(" *LispM Password*"
+                  " *LispM installation*"
+                  " *LispM Setup Assistant*"
+                  " *LispM Setup*"))
+        (provided-mode-derived-p mode 'lispm-auth-page-mode)
+        (provided-mode-derived-p mode 'lispm-desktop-installer-screen-mode))))
+
 (defun lispm-desktop-main-area--astray-p (buffer-or-name action)
   "Return non-nil when BUFFER-OR-NAME is about to cover a session or the sidebar.
 That is a buffer other than a session, shown from a session window or a
@@ -182,6 +195,7 @@ buffer switched to in place.  This is the `display-buffer-alist'
 condition keeping the session column for sessions."
   (when-let* ((buffer (get-buffer buffer-or-name)))
     (and (not (lispm-desktop-terminal-buffer-p buffer))
+         (not (lispm-desktop-main-area--full-frame-buffer-p buffer))
          (or (buffer-file-name buffer)
              (memq 'display-buffer-same-window (ensure-list (car-safe action))))
          (or (window-parameter (selected-window) 'window-side)

@@ -859,11 +859,11 @@ anything else is an error saying what to update."
           (setq lispm-desktop-deps--refreshed
                 (cons settings (copy-tree package-archive-contents))))))))
 
-(defconst lispm-desktop-deps-auth-version "0.2.11")
+(defconst lispm-desktop-deps-auth-version "0.2.12")
 (defconst lispm-desktop-deps-auth-sha256
-  "2f50b565e4f9e8c6e4224470e5b50066d999c41b26f3ed6cea9c342cf937232d")
+  "c1e23185bb37982c3bd6da620d2b04f79922396306d3efba3f6606fcea6292b1")
 (defconst lispm-desktop-deps-auth-source-sha256
-  "59ea4dd39d2064f27f1f7ddee702b54007ec36a080b355d62c292c6540bfa29b")
+  "dee0453641e62b7e28a13bb9ddbd700d71c80e0b05c98bc6a8bda99d1c32b203")
 
 (defun lispm-desktop-deps--notify-progress (installer-status &optional assistant-status)
   "Ensure a visible progress UI when an installation or update begins."

@@ -156,6 +156,9 @@
 (defvar lispm-skill-directories)
 (defvar lispm-mcp-servers)
 (defvar lispm-mcp-autostart)
+(defvar lispm-security-guard)
+(defvar lispm-security-toxic-flows)
+(declare-function lispm-security-guard-active-p "lispm-security-guard" ())
 (declare-function lispm-model-status "lispm-settings" ())
 (declare-function lispm-model-choices "lispm-settings" ())
 (declare-function lispm-set-model "lispm-settings" (backend model &optional save))
@@ -405,6 +408,19 @@ pressed, NOTE after it in the dimmed text."
   (insert (lispm-desktop-settings--indent))
   (lispm-ui-insert-check-box
    label on (lambda () (funcall action) (lispm-desktop-settings--render))
+   :help (if on (lispm-desktop-tr "Turn off: %s" label) (lispm-desktop-tr "Turn on: %s" label)))
+  (when note
+    (insert "  " (propertize note 'face 'shadow)))
+  (insert "\n"))
+
+(defun lispm-desktop-settings--sub-check-box (label on action &optional disabled note)
+  "Insert an indented subordinate check box named LABEL, checked when ON.
+Run ACTION when pressed, or render dimmed when DISABLED is non-nil;
+show NOTE after it in the dimmed text."
+  (insert (lispm-desktop-settings--under-label 'check-box))
+  (lispm-ui-insert-check-box
+   label on (lambda () (funcall action) (lispm-desktop-settings--render))
+   :disabled disabled
    :help (if on (lispm-desktop-tr "Turn off: %s" label) (lispm-desktop-tr "Turn on: %s" label)))
   (when note
     (insert "  " (propertize note 'face 'shadow)))
@@ -1823,10 +1839,62 @@ commands, given its STATUS (see `lispm-sandbox-srt-status'): sentences."
         (unless (or (eq status 'ready) (eq lispm-sandbox-level 'none))
           (list (lispm-desktop-tr "Until it runs, agents' commands fail rather than run unconfined.")))))
 
+(defun lispm-desktop-settings--sandbox-guard-p ()
+  "Return non-nil when Security's runtime tool-call guard is installed.
+Load `lispm-security-guard' on demand so the Sandbox panel shows its
+controls before Security has been opened."
+  (and (or (featurep 'lispm-security-guard)
+           (and (locate-library "lispm-security-guard")
+                (require 'lispm-security-guard nil t)))
+       (boundp 'lispm-security-guard)))
+
+(defun lispm-desktop-settings--sandbox-guard-active-p ()
+  "Return non-nil when Security's runtime tool-call guard is active now."
+  (if (fboundp 'lispm-security-guard-active-p)
+      (lispm-security-guard-active-p)
+    (and (bound-and-true-p lispm-security-guard) t)))
+
+(defun lispm-desktop-settings--sandbox-toggle-guard ()
+  "Toggle Security's runtime tool-call guard for the current sandbox level."
+  (let ((active (lispm-desktop-settings--sandbox-guard-active-p)))
+    (lispm-desktop-settings--save
+     'lispm-security-guard
+     (cond
+      ((not (fboundp 'lispm-security-guard-active-p))
+       (not active))
+      ((eq lispm-sandbox-level 'none)
+       (if active 'sandbox t))
+      (t
+       (if active nil 'sandbox))))))
+
+(defun lispm-desktop-settings--sandbox-toggle-toxic-flows ()
+  "Toggle Security's outbound toxic-flow check and save the choice."
+  (lispm-desktop-settings--save
+   'lispm-security-toxic-flows
+   (not (bound-and-true-p lispm-security-toxic-flows))))
+
+(defun lispm-desktop-settings--sandbox-guard ()
+  "Insert Security's runtime tool-call guard controls under Sandbox Level."
+  (when (lispm-desktop-settings--sandbox-guard-p)
+    (let ((active (lispm-desktop-settings--sandbox-guard-active-p)))
+      (lispm-desktop-settings--heading (lispm-desktop-tr "Tool Call Guard"))
+      (lispm-desktop-settings--paragraph
+       (lispm-desktop-tr "Off while Sandbox Level is None unless turned on below; at Low, Middle, High and Custom, Security checks tool calls before they run:"))
+      (lispm-desktop-settings--check-box
+       (lispm-desktop-tr "Check MCP server tool pins and changes")
+       active
+       #'lispm-desktop-settings--sandbox-toggle-guard)
+      (lispm-desktop-settings--sub-check-box
+       (lispm-desktop-tr "Ask before outbound calls after reading untrusted and private data")
+       (and active (bound-and-true-p lispm-security-toxic-flows))
+       #'lispm-desktop-settings--sandbox-toggle-toxic-flows
+       (not active)))))
+
 (defun lispm-desktop-settings--sandbox ()
   "Insert the Sandbox panel: how strictly agents' shell commands and MCP
-servers are confined, whether srt is there to confine them, the rules
-of the level Custom while it is chosen, and the domains they may reach.
+servers are confined, whether srt is there to confine them, Security's
+tool-call guard when installed, the rules of the level Custom while it
+is chosen, and the domains they may reach.
 LispM Agent's lispm-sandbox.el does the rest."
   (lispm-desktop-settings--heading (lispm-desktop-tr "Sandbox Level"))
   (lispm-desktop-settings--paragraph (lispm-desktop-tr "How far agents' shell commands and MCP servers are confined:"))
@@ -1847,6 +1915,7 @@ LispM Agent's lispm-sandbox.el does the rest."
       (insert "\n")))
   (lispm-desktop-settings--paragraph
    (lispm-desktop-tr "Running commands take a new level's network rules at once, its file rules when they start again."))
+  (lispm-desktop-settings--sandbox-guard)
   (when (and (eq lispm-sandbox-level 'custom) (lispm-desktop-settings--sandbox-custom-p))
     (lispm-desktop-settings--sandbox-custom))
   (lispm-desktop-settings--heading (lispm-desktop-tr "Allowed Domains"))

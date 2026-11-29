@@ -74,6 +74,7 @@
 (declare-function tabspaces--set-buffer-predicate "tabspaces" (frame))
 (defvar lispm-desktop-sidebar-views)
 (defvar lispm-desktop-browser-workspace-name)
+(defvar lispm-desktop-auth--locking)
 (defvar tabspaces-default-tab)
 
 (defvar lispm-desktop-editor--frame nil
@@ -373,6 +374,19 @@ showed before the editor last moved."
       (let ((lispm-desktop-editor--moving nil))
         (lispm-desktop-sidebar-select (cdr entry))))))
 
+(defun lispm-desktop-editor--full-frame-screen-p (frame)
+  "Return non-nil when FRAME shows a lock, password or installer screen.
+While a full-frame screen owns FRAME, editor chrome stays off it."
+  (or (bound-and-true-p lispm-desktop-auth--locking)
+      (provided-mode-derived-p major-mode 'lispm-auth-page-mode)
+      (provided-mode-derived-p major-mode 'lispm-desktop-installer-screen-mode)
+      (and (get-buffer " *LispM Password*")
+           (window-live-p (get-buffer-window " *LispM Password*" frame)))
+      (and (get-buffer " *LispM installation*")
+           (window-live-p (get-buffer-window " *LispM installation*" frame)))
+      (and (get-buffer " *LispM Setup Assistant*")
+           (window-live-p (get-buffer-window " *LispM Setup Assistant*" frame)))))
+
 (defun lispm-desktop-editor--keep-chrome ()
   "Keep the title strip on the editor's workspaces, and off any other.
 Run after every command, so a workspace made or switched to by any means
@@ -382,8 +396,10 @@ floating editor, are left alone."
     ;; Another application's window, out on the computer's screen too,
     ;; is no screen, whose workspaces the strip goes on.
     (unless (or lispm-desktop-editor--moving (minibufferp)
+                (lispm-desktop-editor--full-frame-screen-p frame)
                 (lispm-desktop-app-window-rolled-p lispm-desktop-editor--frame)
-                (and (not (lispm-desktop-apps-screen-p frame)) (not (eq frame lispm-desktop-editor--frame))))
+                (and (not (lispm-desktop-apps-screen-p frame))
+                     (not (eq frame lispm-desktop-editor--frame))))
       (let ((strip (get-buffer-window lispm-desktop-editor-strip-buffer-name)))
         (cond ((lispm-desktop-editor--in-workspace-p)
                (unless strip (lispm-desktop-editor--restore-chrome)))
@@ -392,6 +408,7 @@ floating editor, are left alone."
 (defun lispm-desktop-editor--keep-floating-chrome ()
   "Put the title strip on the floating editor, when it is missing."
   (when (and (lispm-desktop-editor-floating-p) (not lispm-desktop-editor--moving)
+             (not (lispm-desktop-editor--full-frame-screen-p lispm-desktop-editor--frame))
              (not (get-buffer-window lispm-desktop-editor-strip-buffer-name lispm-desktop-editor--frame)))
     (with-selected-frame lispm-desktop-editor--frame
       (lispm-desktop-editor--show-strip))))

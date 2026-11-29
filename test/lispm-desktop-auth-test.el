@@ -258,9 +258,11 @@ it puts the terminal on the frame."
 
 (ert-deftest lispm-desktop-auth-test-pinned-client-release ()
   (require 'lispm-desktop-deps)
-  (should (equal lispm-desktop-deps-auth-version "0.2.11"))
+  (should (equal lispm-desktop-deps-auth-version "0.2.12"))
   (should (equal lispm-desktop-deps-auth-sha256
-                 "2f50b565e4f9e8c6e4224470e5b50066d999c41b26f3ed6cea9c342cf937232d")))
+                 "c1e23185bb37982c3bd6da620d2b04f79922396306d3efba3f6606fcea6292b1"))
+  (should (equal lispm-desktop-deps-auth-source-sha256
+                 "dee0453641e62b7e28a13bb9ddbd700d71c80e0b05c98bc6a8bda99d1c32b203")))
 
 (ert-deftest lispm-desktop-auth-test-service-is-installed-automatically ()
   (require 'lispm-auth)
@@ -794,6 +796,248 @@ setup progress window; Focus Mode uses y-or-n-p; setup buffers omit scroll bars.
       (should-not (lispm-desktop-auth--page-resettable-p '(:stage new)))
       (lispm-desktop-auth-reset-store)
       (should (= reset-calls 1)))))
+
+(ert-deftest lispm-desktop-auth-test-fullscreen-lock-over-session-split-and-strip ()
+  "Full-screen lock replaces a 2-column `[Session | File]' split and `*Emacs*'
+strip with a single sole ` *LispM Password*' window, suppresses chrome
+re-insertion while locked, and restores the split on unlock."
+  (require 'lispm-auth)
+  (require 'lispm-desktop-interface)
+  (require 'lispm-desktop-editor)
+  (lispm-desktop-auth-ensure)
+  (save-window-excursion
+    (set-frame-size (selected-frame) 120 36)
+    (delete-other-windows)
+    (let* ((display-buffer-alist
+            '((lispm-desktop-main-area--astray-p lispm-desktop-main-area-display-file)
+              (lispm-desktop-main-area--session-p lispm-desktop-main-area-display-session)))
+           (switch-to-buffer-obey-display-actions t)
+           (switch-to-buffer-in-dedicated-window 'pop)
+           (session-buf (get-buffer-create " *test-session-chat*"))
+           (file-buf (get-buffer-create " *test-edited-file*"))
+           (strip-buf (get-buffer-create lispm-desktop-editor-strip-buffer-name))
+           (page-buf (get-buffer-create " *LispM Password*"))
+           (tmp-file (make-temp-file "lispm-lock-split-test-")))
+      (unwind-protect
+          (progn
+            (with-current-buffer session-buf
+              (setq-local lispm-desktop-conversation-buffer t))
+            (with-current-buffer file-buf
+              (setq buffer-file-name tmp-file))
+            (with-current-buffer strip-buf
+              (lispm-desktop-editor-strip-mode))
+            (let* ((left-win (selected-window))
+                   (right-win (split-window left-win nil 'right)))
+              (set-window-buffer left-win session-buf)
+              (set-window-buffer right-win file-buf)
+              (display-buffer-in-side-window
+               strip-buf '((side . top) (slot . 0) (window-height . 2) (dedicated . t)
+                           (window-parameters (no-delete-other-windows . t)
+                                              (no-other-window . t))))
+              (select-window left-win)
+              (should (= (length (window-list nil 'no-mini)) 3))
+              ;; `lispm-desktop-main-area--astray-p' must exclude Auth and installer screens
+              ;; even when `display-buffer-same-window' is requested from a session window.
+              (with-current-buffer page-buf
+                (lispm-auth-page-mode))
+              (should-not (lispm-desktop-main-area--astray-p
+                           page-buf '(display-buffer-same-window)))
+              (let ((inst-buf (get-buffer-create " *LispM installation*"))
+                    (asst-buf (get-buffer-create " *LispM Setup Assistant*")))
+                (unwind-protect
+                    (progn
+                      (should-not (lispm-desktop-main-area--astray-p
+                                   inst-buf '(display-buffer-same-window)))
+                      (should-not (lispm-desktop-main-area--astray-p
+                                   asst-buf '(display-buffer-same-window))))
+                  (kill-buffer inst-buf)
+                  (kill-buffer asst-buf)))
+              ;; Trigger full-screen lock page show.
+              (let ((noninteractive nil)
+                    (lispm-auth-page-windowed nil)
+                    (lispm-desktop-auth--locking t)
+                    (page (list :buffer page-buf :frame nil
+                                :window-configuration nil
+                                :frame-parameters nil
+                                :password "" :first nil :stage 'single)))
+                (cl-letf (((symbol-function 'redisplay) #'ignore))
+                  (lispm-auth--page-show page))
+                (should (= (length (window-list nil 'no-mini)) 1))
+                (should (eq (window-buffer (selected-window)) page-buf))
+                (should-not (get-buffer-window strip-buf))
+                ;; `lispm-desktop-editor--keep-chrome' must NOT re-add `*Emacs*' while locked
+                ;; or while ` *LispM Password*' is displayed on the frame.
+                (cl-letf (((symbol-function 'lispm-desktop-editor--in-workspace-p) #'always)
+                          ((symbol-function 'lispm-desktop-apps-screen-p) #'always))
+                  (lispm-desktop-editor--keep-chrome)
+                  (should (= (length (window-list nil 'no-mini)) 1))
+                  (should-not (get-buffer-window strip-buf))
+                  (let ((lispm-desktop-auth--locking nil))
+                    (lispm-desktop-editor--keep-chrome)
+                    (should (= (length (window-list nil 'no-mini)) 1))
+                    (should-not (get-buffer-window strip-buf))))
+                ;; Unlocking restores both the 2-column split and `*Emacs*' strip.
+                (lispm-auth--page-hide page)
+                (should (= (length (window-list nil 'no-mini)) 3))
+                (should (window-live-p (get-buffer-window session-buf)))
+                (should (window-live-p (get-buffer-window file-buf)))
+                (should (window-live-p (get-buffer-window strip-buf))))))
+        (ignore-errors (delete-file tmp-file))
+        (dolist (b (list page-buf strip-buf file-buf session-buf))
+          (when (buffer-live-p b)
+            (with-current-buffer b (set-buffer-modified-p nil))
+            (kill-buffer b)))))))
+
+(ert-deftest lispm-desktop-auth-test-on-demand-prompt-uses-dialog-across-frames ()
+  "After desktop setup, on-demand password prompts open in the modal dialog
+even from Coherence or non-screen frames, while fullscreen lock stays fullscreen."
+  (let ((noninteractive nil)
+        (lispm-auth-page-windowed nil)
+        (lispm-desktop--set-up t)
+        (lispm-desktop-setup--in-progress nil)
+        (lispm-desktop--screen 'main-screen)
+        (dialog-calls 0))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+              ((symbol-function 'selected-frame) (lambda () 'coherence-window-frame))
+              ((symbol-function 'lispm-desktop-auth-started-hidden-p) (lambda () nil))
+              ((symbol-function 'lispm-desktop-started-as-terminal-p) (lambda () nil))
+              ((symbol-function 'lispm-terminal-p) (lambda (&rest _) nil))
+              ((symbol-function 'frame-parameter)
+               (lambda (f key)
+                 (and (eq f 'coherence-window-frame)
+                      (eq key 'lispm-desktop-out)
+                      'main-screen)))
+              ((symbol-function 'lispm-desktop-auth--call-in-dialog)
+               (lambda (fn) (setq dialog-calls (1+ dialog-calls)) (funcall fn))))
+      (should (equal "pw"
+                     (lispm-desktop-auth--around-page-read
+                      (lambda (&rest _) "pw") "Prompt: " nil nil)))
+      (should (= dialog-calls 1))
+      ;; Fullscreen lock (`lispm-auth--force-fullscreen' or `lispm-desktop-auth--locking')
+      ;; bypasses the 520x240 dialog.
+      (let ((lispm-auth--force-fullscreen t))
+        (lispm-desktop-auth--around-page-read
+         (lambda (&rest _) "pw") "Prompt: " nil nil))
+      (should (= dialog-calls 1)))))
+
+(ert-deftest lispm-desktop-auth-test-lock-screen-hides-descendants-and-coherence ()
+  "Locking hides descendant child frames and app windows, temporarily unhides
+a Coherence-hidden screen with `tab-bar-lines' 0, and restores them on unlock."
+  (let* ((noninteractive nil)
+         (locked t)
+         (screen 'desktop-screen)
+         (app-win 'coherence-app)
+         (strip-child 'control-strip-frame)
+         (scroll-child 'scrollbar-frame)
+         (visibility (list (cons screen 'icon)
+                           (cons app-win t)
+                           (cons strip-child t)
+                           (cons scroll-child t)))
+         (params (list (cons screen
+                             (list (cons 'lispm-desktop-hidden '(:undecorated t))
+                                   (cons 'undecorated nil)
+                                   (cons 'tab-bar-lines 1)))))
+         (during-lock nil))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+              ((symbol-function 'selected-frame) (lambda () app-win))
+              ((symbol-function 'lispm-desktop-auth--screen) (lambda () screen))
+              ((symbol-function 'framep)
+               (lambda (f) (memq f (list screen app-win strip-child scroll-child))))
+              ((symbol-function 'frame-live-p)
+               (lambda (f) (memq f (list screen app-win strip-child scroll-child))))
+              ((symbol-function 'frame-list)
+               (lambda () (list screen app-win strip-child scroll-child)))
+              ((symbol-function 'frame-parent)
+               (lambda (f) (and (memq f (list strip-child scroll-child)) screen)))
+              ((symbol-function 'frame-visible-p)
+               (lambda (f) (alist-get f visibility)))
+              ((symbol-function 'frame-parameter)
+               (lambda (f k) (alist-get k (alist-get f params))))
+              ((symbol-function 'set-frame-parameter)
+               (lambda (f k v) (setf (alist-get k (alist-get f params)) v)))
+              ((symbol-function 'make-frame-visible)
+               (lambda (f) (setf (alist-get f visibility) t)))
+              ((symbol-function 'make-frame-invisible)
+               (lambda (f &rest _) (setf (alist-get f visibility) nil)))
+              ((symbol-function 'iconify-frame)
+               (lambda (f) (setf (alist-get f visibility) 'icon)))
+              ((symbol-function 'raise-frame) #'ignore)
+              ((symbol-function 'select-frame-set-input-focus) #'ignore)
+              ((symbol-function 'select-frame) #'ignore)
+              ((symbol-function 'lispm-desktop-apps-windows) (lambda (_) (list app-win)))
+              ((symbol-function 'lispm-desktop-platinum-hide-window)
+               (lambda (f) (setf (alist-get f visibility) nil)))
+              ((symbol-function 'lispm-desktop-platinum-show-window)
+               (lambda (f) (setf (alist-get f visibility) t)))
+              ((symbol-function 'lispm-desktop-started-as-terminal-p) (lambda () nil))
+              ((symbol-function 'lispm-terminal-p) (lambda (&rest _) nil))
+              ((symbol-function 'lispm-auth-locked-p) (lambda () locked))
+              ((symbol-function 'lispm-auth-unlock-fullscreen)
+               (lambda ()
+                 (setq during-lock
+                       (list :screen-visible (alist-get screen visibility)
+                             :hidden-param (alist-get 'lispm-desktop-hidden
+                                                      (alist-get screen params))
+                             :tab-bar (alist-get 'tab-bar-lines
+                                                 (alist-get screen params))
+                             :app-visible (alist-get app-win visibility)
+                             :strip-visible (alist-get strip-child visibility)
+                             :scroll-visible (alist-get scroll-child visibility))
+                       locked nil))))
+      (lispm-desktop-auth--lock-screen)
+      ;; During lock: screen unhidden, Coherence marker suspended, tab-bar 0, all children hidden.
+      (should (equal during-lock
+                     '(:screen-visible t :hidden-param nil :tab-bar 0
+                       :app-visible nil :strip-visible nil :scroll-visible nil)))
+      ;; After unlock: Coherence iconified state, tab-bar-lines, app window and children restored.
+      (should (eq (alist-get screen visibility) 'icon))
+      (should (equal (alist-get 'lispm-desktop-hidden (alist-get screen params))
+                     '(:undecorated t)))
+      (should (eql (alist-get 'tab-bar-lines (alist-get screen params)) 1))
+      (should (eq (alist-get app-win visibility) t))
+      (should (eq (alist-get strip-child visibility) t))
+      (should (eq (alist-get scroll-child visibility) t)))))
+
+(ert-deftest lispm-desktop-auth-test-fullscreen-lock-restores-dark-frame-colors ()
+  "Full-screen lock on a visible graphic frame saves and restores dark-theme
+`background-color', `foreground-color', and `fringe' when the page closes."
+  (require 'lispm-auth)
+  (lispm-desktop-auth-ensure)
+  (save-window-excursion
+    (let* ((noninteractive nil)
+           (lispm-auth-page-windowed nil)
+           (frame (selected-frame))
+           (params (list (cons 'background-color "#282a36")
+                         (cons 'foreground-color "#f8f8f2")))
+           (fringe-bg "#282a36")
+           (page (list :buffer nil :frame nil
+                       :window-configuration nil
+                       :frame-parameters nil
+                       :password "" :first nil :stage 'single)))
+      (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                ((symbol-function 'frame-visible-p) (lambda (&rest _) t))
+                ((symbol-function 'frame-parent) (lambda (&rest _) nil))
+                ((symbol-function 'frame-parameter)
+                 (lambda (_f k) (alist-get k params)))
+                ((symbol-function 'set-frame-parameter)
+                 (lambda (_f k v) (setf (alist-get k params) v)))
+                ((symbol-function 'face-background)
+                 (lambda (&rest _) fringe-bg))
+                ((symbol-function 'set-face-background)
+                 (lambda (_face color &rest _) (setq fringe-bg color)))
+                ((symbol-function 'set-face-attribute) #'ignore)
+                ((symbol-function 'lispm-auth--page-redraw) #'ignore)
+                ((symbol-function 'redisplay) #'ignore))
+        (unwind-protect
+            (progn
+              (lispm-auth--page-show page)
+              (should-not (equal (alist-get 'background-color params) "#282a36"))
+              (lispm-auth--page-hide page)
+              (should (equal (alist-get 'background-color params) "#282a36"))
+              (should (equal (alist-get 'foreground-color params) "#f8f8f2"))
+              (should (equal fringe-bg "#282a36")))
+          (when-let* ((b (get-buffer " *LispM Password*")))
+            (kill-buffer b)))))))
 
 (provide 'lispm-desktop-auth-test)
 ;;; lispm-desktop-auth-test.el ends here
