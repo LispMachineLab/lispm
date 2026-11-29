@@ -4,7 +4,7 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm-auth
-;; Version: 0.2.11
+;; Version: 0.2.12
 ;; Package-Requires: ((emacs "30.1"))
 ;; Keywords: tools, data
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
@@ -1680,6 +1680,50 @@ store already has, at LispM's own start, is not: it fills the window."
     (force-mode-line-update t)
     (sit-for 0)))
 
+(defun lispm-auth--page-fill-frame (frame buffer &optional zero-margins)
+  "Display BUFFER in the sole non-minibuffer window on FRAME.
+When ZERO-MARGINS is non-nil, zero the selected window's fringes and margins."
+  (when (and (window-live-p (selected-window))
+             (or (window-minibuffer-p (selected-window))
+                 (window-dedicated-p (selected-window))
+                 (window-parameter (selected-window) 'window-side)))
+    (when-let* ((main (or (and (framep frame)
+                               (seq-find (lambda (w)
+                                           (not (window-parameter w 'window-side)))
+                                         (window-list frame 'no-mini)))
+                          (window-main-window frame)
+                          (frame-first-window frame))))
+      (when (window-live-p main)
+        (select-window main))))
+  (when (and (framep frame) (frame-live-p frame) (fboundp 'walk-window-subtree))
+    (walk-window-subtree
+     (lambda (w) (set-window-parameter w 'window-atom nil))
+     (frame-root-window frame) t))
+  (let ((ignore-window-parameters t))
+    (delete-other-windows))
+  (let ((window (selected-window)))
+    (when (window-live-p window)
+      (set-window-dedicated-p window nil)
+      (when zero-margins
+        (set-window-fringes window 0 0)
+        (set-window-margins window 0 0))
+      (dolist (p '(window-side window-slot window-atom
+                   no-other-window no-delete-other-windows))
+        (set-window-parameter window p nil))
+      (set-window-buffer window buffer)))
+  (let ((switch-to-buffer-obey-display-actions nil))
+    (switch-to-buffer buffer))
+  (when (and (framep frame)
+             (> (length (window-list frame 'no-mini)) 1))
+    (when-let* ((win (get-buffer-window buffer frame)))
+      (select-window win 'norecord))
+    (let ((ignore-window-parameters t))
+      (delete-other-windows (selected-window))))
+  ;; The window's tab line goes with its buffer, and the page's image is
+  ;; drawn to the body it leaves: redisplay first, so that the body's
+  ;; size is the one the page is drawn to.
+  (redisplay t))
+
 (defun lispm-auth--page-show (page)
   "Show PAGE, where the page that asks for a password belongs.
 A page drawn as a window, by the desktop's function, is a window in
@@ -1695,20 +1739,12 @@ Every other page fills the window it is shown in, in a terminal too."
         (display-line-numbers-mode -1)))
     (setf (plist-get page :buffer) buffer)
     (when (not noninteractive)
-      (when (and (window-live-p (selected-window))
-                 (or (window-minibuffer-p (selected-window))
-                     (window-dedicated-p (selected-window))
-                     (window-parameter (selected-window) 'window-side)))
-        (when-let* ((main (or (window-main-window (selected-frame))
-                              (frame-first-window (selected-frame)))))
-          (when (window-live-p main)
-            (select-window main))))
-      (cond
-       ((lispm-auth--page-windowed-p page)
-        ;; LispM's own window, as the setup assistant's pages: the frame
-        ;; keeps its size and place, and what it showed comes back with
-        ;; the page.
-        (let ((frame (selected-frame)))
+      (let ((frame (selected-frame)))
+        (cond
+         ((lispm-auth--page-windowed-p page)
+          ;; LispM's own window, as the setup assistant's pages: the frame
+          ;; keeps its size and place, and what it showed comes back with
+          ;; the page.
           (setf (plist-get page :frame) frame
                 (plist-get page :window-configuration)
                 (current-window-configuration frame)
@@ -1724,33 +1760,21 @@ Every other page fills the window it is shown in, in a terminal too."
                  (unless (frame-visible-p frame)
                    (set-frame-parameter frame 'visibility t)
                    '((visibility . nil)))))
-          (let ((ignore-window-parameters t))
-            (delete-other-windows))
-          (when (window-live-p (selected-window))
-            (set-window-dedicated-p (selected-window) nil)
-            (dolist (p '(window-side window-slot no-other-window no-delete-other-windows))
-              (set-window-parameter (selected-window) p nil)))
-          (switch-to-buffer buffer)
-          ;; The window's tab line goes with its buffer, and the page's
-          ;; image is drawn to the body it leaves: redisplay first, so
-          ;; that the body's size is the one the page is drawn to.
-          (redisplay t)))
-       (t
-        ;; The frame keeps its size, place and colours; remembering it
-        ;; lets the page be drawn to the window's middle.
-        (setf (plist-get page :frame) (selected-frame)
-              (plist-get page :window-configuration)
-              (current-window-configuration))
-        (let ((ignore-window-parameters t))
-          (delete-other-windows))
-        (when (window-live-p (selected-window))
-          (set-window-dedicated-p (selected-window) nil)
-          (set-window-fringes (selected-window) 0 0)
-          (set-window-margins (selected-window) 0 0)
-          (dolist (p '(window-side window-slot no-other-window no-delete-other-windows))
-            (set-window-parameter (selected-window) p nil)))
-        (switch-to-buffer buffer)
-        (redisplay t))))
+          (lispm-auth--page-fill-frame frame buffer))
+         (t
+          ;; The frame keeps its size, place and colours; its chrome bars
+          ;; hide for the full-screen lock page and return when it closes.
+          (setf (plist-get page :frame) frame
+                (plist-get page :window-configuration)
+                (current-window-configuration)
+                (plist-get page :frame-parameters)
+                (mapcar (lambda (parameter)
+                          (cons parameter (frame-parameter frame parameter)))
+                        '(menu-bar-lines tool-bar-lines tab-bar-lines)))
+          (when (frame-live-p frame)
+            (dolist (parameter '(menu-bar-lines tool-bar-lines tab-bar-lines))
+              (set-frame-parameter frame parameter 0)))
+          (lispm-auth--page-fill-frame frame buffer t)))))
     (lispm-auth--page-redraw page)))
 
 (defun lispm-auth--page-hide (page)
@@ -1760,8 +1784,8 @@ Every other page fills the window it is shown in, in a terminal too."
         (frame (plist-get page :frame))
         (parameters (plist-get page :frame-parameters)))
     (when (frame-live-p frame)
-      ;; The page was drawn in LispM's own window: the frame stays, and
-      ;; takes back the colours it had.
+      ;; The page was drawn in LispM's own frame: the frame stays, and
+      ;; takes back the colours and bars it had.
       (dolist (parameter parameters)
         (ignore-errors
           (set-frame-parameter frame (car parameter) (cdr parameter)))))
@@ -2502,6 +2526,37 @@ Return non-nil when the store is open, nil when the user gave no password."
           (lispm-auth--call-in-window #'lispm-auth-unlock)
         (lispm-auth-unlock)))))
 
+(defun lispm-auth--frame-depth-under (frame ancestor)
+  "Return positive parent-chain depth of live FRAME under ANCESTOR, or nil."
+  (when (and frame
+             (frame-live-p frame)
+             (not (eq frame ancestor)))
+    (let ((parent (frame-parent frame))
+          (seen (list frame))
+          (depth 1))
+      (while (and parent
+                  (frame-live-p parent)
+                  (not (eq parent ancestor))
+                  (not (memq parent seen)))
+        (push parent seen)
+        (setq parent (frame-parent parent)
+              depth (1+ depth)))
+      (and (eq parent ancestor) depth))))
+
+(defun lispm-auth--visible-descendant-frames (screen)
+  "Return visible live frames whose `frame-parent' chain leads to SCREEN.
+Frames are ordered outermost-first so parents become visible before nested
+child frames on restore."
+  (mapcar #'cdr
+          (seq-sort-by #'car #'<
+                       (seq-keep (lambda (f)
+                                   (when-let* (((frame-live-p f))
+                                               ((frame-visible-p f))
+                                               (depth (lispm-auth--frame-depth-under
+                                                       f screen)))
+                                     (cons depth f)))
+                                 (frame-list)))))
+
 (defun lispm-auth-unlock-fullscreen ()
   "Open the store using the full-screen unlock page (for the desktop).
 Return non-nil when the store is open, nil when the user gave no password."
@@ -2514,17 +2569,15 @@ Return non-nil when the store is open, nil when the user gave no password."
            (lispm-auth--force-fullscreen t)
            (screen (and (fboundp 'lispm-desktop-apps-screen)
                         (lispm-desktop-apps-screen)))
-           (use-screen (and (framep screen) (frame-live-p screen) (frame-visible-p screen)))
+           (use-screen (and (framep screen)
+                            (frame-live-p screen)
+                            (frame-visible-p screen)))
            (children (and use-screen
-                          (cl-loop for f in (frame-list)
-                                   when (and (frame-live-p f)
-                                             (eq (frame-parent f) screen)
-                                             (frame-visible-p f))
-                                   collect f))))
+                          (lispm-auth--visible-descendant-frames screen))))
       (if use-screen
           (unwind-protect
               (progn
-                (dolist (child children)
+                (dolist (child (reverse children))
                   (ignore-errors (make-frame-invisible child t)))
                 (with-selected-frame screen
                   (lispm-auth-unlock)))
