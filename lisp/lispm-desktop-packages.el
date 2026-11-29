@@ -42,6 +42,7 @@
 (defvar exec-path-from-shell-check-startup-files)
 (defvar corfu-auto-prefix)
 (defvar corfu-auto-delay)
+(defvar global-corfu-modes)
 (defvar yas-use-menu)
 
 (declare-function lispm-desktop-tab-bar-tab-name "lispm-desktop-interface" (tab _i))
@@ -100,7 +101,8 @@
     (setq corfu-cycle t
           corfu-auto t
           corfu-auto-prefix 2
-          corfu-auto-delay 0.1)
+          corfu-auto-delay 0.1
+          global-corfu-modes '(not lispm-ui-form-mode special-mode))
     (global-corfu-mode 1)
     :config
     (when (fboundp 'corfu-popupinfo-mode)

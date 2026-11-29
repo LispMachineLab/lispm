@@ -87,11 +87,11 @@ while LispM Kit, which translates them, is being installed."
 (defconst lispm-desktop-deps
   '((lispm-ui :url "https://github.com/LispMachineLab/lispm-ui" :checkout "lispm-ui"
               ;; Its palette, drawing, icons, alerts, menus, fields, scene, sheet, Kit, Finder, and Prebuilt.
-              :needs "lispm-finder" :version "0.14.2")
+              :needs "lispm-finder" :version "0.14.3")
     (lispm :url "https://github.com/LispMachineLab/lispm-agent" :checkout "lispm-agent"
            :lisp-dir "lisp"
            ;; Agent owns project views, built-in spatial Office renderer, and contextual code-region actions.
-           :needs "lispm-agents-work" :version "0.26.0")
+           :needs "lispm-agents-work" :version "0.26.1")
     (lispm-browser :url "https://github.com/LispMachineLab/lispm-browser" :checkout "lispm-browser"
                    :lisp-dir "lisp" :version "0.4.2")
     (lispm-kernel :url "https://github.com/LispMachineLab/lispm-kernel" :checkout "lispm-kernel"

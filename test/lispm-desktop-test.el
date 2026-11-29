@@ -21964,6 +21964,26 @@ reuse the pooled frame on reopen without `make-frame', exclude pooled frames fro
         (should (= locked-shown 1))
         (should (= failed-shown 0))))))
 
+(defvar corfu-mode)
+(defvar corfu-auto)
+
+(ert-deftest lispm-desktop-test-form-excludes-corfu-and-pins-ui-and-agent ()
+  "Desktop forms disable Corfu completion popups, exclude `lispm-ui-form-mode'
+from `global-corfu-modes', and pin `lispm-ui' 0.14.3 and `lispm' 0.26.1."
+  (should (equal (plist-get (cdr (assq 'lispm-ui lispm-desktop-deps)) :version) "0.14.3"))
+  (should (equal (plist-get (cdr (assq 'lispm lispm-desktop-deps)) :version) "0.26.1"))
+  (let ((corfu-mode t)
+        (corfu-auto t)
+        (completion-at-point-functions (list #'ignore)))
+    (cl-letf (((symbol-function 'corfu-mode)
+               (lambda (&optional arg)
+                 (setq-local corfu-mode (not (and (numberp arg) (< arg 0)))))))
+      (with-temp-buffer
+        (lispm-desktop-form--layout)
+        (should-not corfu-mode)
+        (should-not corfu-auto)
+        (should-not completion-at-point-functions)))))
+
 (provide 'lispm-desktop-test)
 ;;; lispm-desktop-test.el ends here
 

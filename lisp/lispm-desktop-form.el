@@ -174,7 +174,12 @@ narrower than Emacs's own, so its fields widen."
   (setq-local lispm-ui-form-show-header nil
               lispm-ui-form-width (if lispm-desktop-form--prompt 36 44)
               line-spacing 6
-              display-line-numbers nil)
+              display-line-numbers nil
+              completion-at-point-functions nil)
+  (when (boundp 'corfu-auto)
+    (set (make-local-variable 'corfu-auto) nil))
+  (when (and (boundp 'corfu-mode) (symbol-value 'corfu-mode) (fboundp 'corfu-mode))
+    (corfu-mode -1))
   (when (bound-and-true-p display-line-numbers-mode)
     (display-line-numbers-mode -1)))
 
