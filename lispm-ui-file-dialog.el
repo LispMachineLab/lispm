@@ -468,6 +468,31 @@ PART), PART `up', `down', `page-up', `page-down' or `thumb'; or nil."
 ;; Only in an Emacs that draws images.
 (declare-function image-size "image.c" (spec &optional pixels frame))
 
+(defun lispm-ui-file-dialog--svg-embeddable-type-p (type)
+  "Return non-nil when image TYPE can be embedded directly into an SVG."
+  (and (memq type '(png jpeg gif webp svg)) t))
+
+(defun lispm-ui-file-dialog--converted-png-bytes (file)
+  "Convert image FILE to PNG bytes via `sips' or `ffmpeg', or return nil."
+  (let ((tmp (make-temp-file "lispm-ui-preview-" nil ".png")))
+    (unwind-protect
+        (when (and (cond ((and (eq system-type 'darwin) (executable-find "sips"))
+                          (zerop (call-process "sips" nil nil nil "-Z" "512"
+                                               "-s" "format" "png"
+                                               (expand-file-name file) "--out" tmp)))
+                         ((executable-find "ffmpeg")
+                          (zerop (call-process "ffmpeg" nil nil nil "-v" "error" "-y"
+                                               "-i" (expand-file-name file)
+                                               "-vf" "scale='min(512,iw)':-2"
+                                               "-frames:v" "1" tmp))))
+                   (file-readable-p tmp)
+                   (> (or (file-attribute-size (file-attributes tmp)) 0) 0))
+          (with-temp-buffer
+            (set-buffer-multibyte nil)
+            (insert-file-contents-literally tmp)
+            (buffer-string)))
+      (ignore-errors (delete-file tmp)))))
+
 (defun lispm-ui-file-dialog--picture (dialog file)
   "Return the picture in FILE as DIALOG previews it, (DATA TYPE WIDTH
 HEIGHT), DATA its bytes, or nil where it cannot be shown.  Each is read
@@ -480,11 +505,14 @@ once while the dialog is open."
           (let* ((type (image-supported-file-p file))
                  (size (and type (image-size (create-image file type) t))))
             (when size
-              (list (with-temp-buffer
-                      (set-buffer-multibyte nil)
-                      (insert-file-contents-literally file)
-                      (buffer-string))
-                    type (car size) (cdr size)))))))))
+              (if (lispm-ui-file-dialog--svg-embeddable-type-p type)
+                  (list (with-temp-buffer
+                          (set-buffer-multibyte nil)
+                          (insert-file-contents-literally file)
+                          (buffer-string))
+                        type (car size) (cdr size))
+                (when-let* ((png-bytes (lispm-ui-file-dialog--converted-png-bytes file)))
+                  (list png-bytes 'png (car size) (cdr size)))))))))))
 
 (defun lispm-ui-file-dialog--draw-picture (svg dialog rect palette)
   "Draw on SVG the preview of DIALOG's item selected in RECT, the pane's

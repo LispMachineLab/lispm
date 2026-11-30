@@ -375,6 +375,7 @@ vector SVG icons or TTY fallback glyphs."
   "Return the name of the document icon of FILE, by its kind."
   (let ((extension (downcase (or (file-name-extension file) ""))))
     (cond ((lispm-ui--image-file-p file) "document-image")
+          ((equal extension "pdf") "document-pdf")
           ((member extension lispm-ui-lisp-extensions) "document-lisp")
           ((member extension '("md" "markdown" "mkd")) "document-markdown")
           ((equal extension "org") "document-org")

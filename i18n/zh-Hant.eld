@@ -97,4 +97,5 @@
   ("inbox:%s" . "收件匣:%s")
   ("Inspect this agent" . "檢視此代理程式")
   ("Waits on: %s" . "等待：%s")
-  ("Go to Folder…" . "前往資料夾…")))
+  ("Go to Folder…" . "前往資料夾…")
+  ("Open with System" . "使用系統預設應用程式開啟")))

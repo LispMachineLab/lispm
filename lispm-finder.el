@@ -156,6 +156,10 @@ When nil, checks whether `lispm-finder-buffer-name' has a live window.")
   "Function called with FILE to open a regular file from Finder.
 When nil, `find-file' is used.")
 
+(defvar lispm-finder-open-external-function nil
+  "Function called with FILE to open an item in the system's default app.
+When nil, `open' on macOS, `xdg-open', or `browse-url-of-file' is used.")
+
 (defvar lispm-finder-modal-show-function nil
   "Function called with (BUFFER TITLE WIDTH HEIGHT) to show the modal chooser.
 Must return a cleanup function of no arguments.  When nil,
@@ -446,22 +450,45 @@ Its value is `(DIRECTORY ITEMS SELECTED)'."
       (funcall lispm-finder-open-file-function file)
     (find-file file)))
 
-(defun lispm-finder-open ()
-  "Open the selected item: a folder in the window, a file in the editor."
+(defun lispm-finder--open-external (file)
+  "Open FILE with the system's default application outside Emacs."
+  (let ((expanded (expand-file-name file)))
+    (cond (lispm-finder-open-external-function
+           (funcall lispm-finder-open-external-function expanded))
+          ((eq system-type 'darwin)
+           (call-process "open" nil 0 nil expanded))
+          ((executable-find "xdg-open")
+           (call-process "xdg-open" nil 0 nil expanded))
+          (t
+           (browse-url-of-file expanded)))))
+
+(defun lispm-finder-open-external ()
+  "Open the selected disk item in the system's default application."
   (interactive)
+  (let ((target (lispm-finder--in
+                  (unless (and (lispm-finder-real-p) lispm-finder--selected)
+                    (user-error "%s" (lispm-finder-tr "Select an item first")))
+                  (lispm-finder--child-path lispm-finder--selected lispm-finder--directory))))
+    (lispm-finder--open-external target)))
+
+(defun lispm-finder-open (&optional external)
+  "Open the selected item: a folder in the window, a file in the editor.
+With prefix argument EXTERNAL, open a disk item in the system's default app."
+  (interactive "P")
   (if (lispm-finder--in lispm-finder--choosing)
       (lispm-finder-choose-open-or-confirm)
-    (let ((action nil))
+    (let ((action nil)
+          (ext-path nil))
       (lispm-finder--in
         (when-let* ((name lispm-finder--selected))
           (if (lispm-finder--folder lispm-finder--directory)
               (setq action (nth 2 (assoc name (lispm-finder--folder-items lispm-finder--directory))))
             (let ((path (lispm-finder--child-path name lispm-finder--directory)))
-              (if (file-directory-p path)
-                  (lispm-finder--go path t)
-                (lispm-finder--edit path))))))
-      (when action
-        (funcall action)))))
+              (cond (external (setq ext-path path))
+                    ((file-directory-p path) (lispm-finder--go path t))
+                    (t (lispm-finder--edit path)))))))
+      (cond (ext-path (lispm-finder--open-external ext-path))
+            (action (funcall action))))))
 
 (defun lispm-finder--real-only ()
   "Refuse to change the folder shown unless it is a directory on disk."
@@ -751,6 +778,8 @@ with LABEL its name under it; nil where it is not."
          (file (and selected real t))
          (items
           `((:label ,(lispm-finder-tr "Open") :action lispm-finder-open :enabled ,(and selected t))
+            (:label ,(lispm-finder-tr "Open with System")
+                    :action lispm-finder-open-external :key "M-O" :enabled ,file)
             separator
             (:label ,(lispm-finder-tr "New Folder…") :action lispm-finder-new-folder :enabled ,real)
             (:label ,(lispm-finder-tr "Rename…") :action lispm-finder-rename :enabled ,file)
@@ -796,6 +825,7 @@ with LABEL its name under it; nil where it is not."
   "<backtab>" #'lispm-finder-select-left
   "RET" #'lispm-finder-open
   "M-o" #'lispm-finder-open
+  "M-O" #'lispm-finder-open-external
   "M-<down>" #'lispm-finder-open
   "M-<up>" #'lispm-finder-up
   "M-<left>" #'lispm-finder-back

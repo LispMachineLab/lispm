@@ -341,5 +341,36 @@ and exposes public aliases and keybindings for external packages."
         (lispm-finder--info)
         (should (= fs-calls 3))))))
 
+(ert-deftest lispm-finder-test-pdf-icon-and-external-open ()
+  "PDF files use `document-pdf' icon, and `lispm-finder-open' with prefix opens externally."
+  (should (equal (lispm-ui-file-icon-name "paper.pdf") "document-pdf"))
+  (should (equal (lispm-ui-file-icon-name "SCAN.PDF") "document-pdf"))
+  (should (file-readable-p (lispm-ui-icon-file "document-pdf")))
+  (should (file-readable-p (lispm-ui-icon-file "document-pdf-32")))
+  (let* ((dir (make-temp-file "lispm-finder-ext-" t))
+         (pdf (expand-file-name "guide.pdf" dir))
+         (ext-opened nil)
+         (lispm-finder-open-external-function (lambda (f) (setq ext-opened f))))
+    (unwind-protect
+        (with-temp-buffer
+          (lispm-finder-mode)
+          (with-temp-file pdf (insert "%PDF-1.4"))
+          (lispm-finder--go dir)
+          (lispm-finder--select "guide.pdf")
+          (lispm-finder-open t)
+          (should (equal ext-opened pdf))
+          (setq ext-opened nil)
+          (lispm-finder-open-external)
+          (should (equal ext-opened pdf)))
+      (delete-directory dir t))))
+
+(ert-deftest lispm-finder-test-file-dialog-embeddable-types ()
+  "Verify `lispm-ui-file-dialog--svg-embeddable-type-p' separates librsvg types from HEIC/TIFF."
+  (should (lispm-ui-file-dialog--svg-embeddable-type-p 'png))
+  (should (lispm-ui-file-dialog--svg-embeddable-type-p 'jpeg))
+  (should (lispm-ui-file-dialog--svg-embeddable-type-p 'svg))
+  (should-not (lispm-ui-file-dialog--svg-embeddable-type-p 'heic))
+  (should-not (lispm-ui-file-dialog--svg-embeddable-type-p 'tiff)))
+
 (provide 'lispm-finder-test)
 ;;; lispm-finder-test.el ends here

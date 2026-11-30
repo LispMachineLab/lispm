@@ -97,4 +97,5 @@
   ("inbox:%s" . "Posteingang:%s")
   ("Inspect this agent" . "Diesen Agenten inspizieren")
   ("Waits on: %s" . "Wartet auf: %s")
-  ("Go to Folder…" . "Gehe zum Ordner …")))
+  ("Go to Folder…" . "Gehe zum Ordner …")
+  ("Open with System" . "Mit Systemprogramm öffnen")))

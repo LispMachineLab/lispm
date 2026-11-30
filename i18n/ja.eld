@@ -97,4 +97,5 @@
   ("inbox:%s" . "受信:%s")
   ("Inspect this agent" . "このエージェントを確認")
   ("Waits on: %s" . "待機先：%s")
-  ("Go to Folder…" . "フォルダへ移動…")))
+  ("Go to Folder…" . "フォルダへ移動…")
+  ("Open with System" . "標準アプリケーションで開く")))

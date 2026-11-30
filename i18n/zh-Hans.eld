@@ -97,4 +97,5 @@
   ("inbox:%s" . "收件箱:%s")
   ("Inspect this agent" . "查看此智能体")
   ("Waits on: %s" . "等待：%s")
-  ("Go to Folder…" . "前往文件夹…")))
+  ("Go to Folder…" . "前往文件夹…")
+  ("Open with System" . "使用系统默认应用打开")))
