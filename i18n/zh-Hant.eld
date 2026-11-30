@@ -545,6 +545,7 @@
   ("“%s” cannot be thrown away" . "「%s」不能丟棄")
   ("Rename to: " . "重新命名為：")
   ("New Folder…" . "新增檔案夾…")
+  ("Open with System" . "使用系統預設應用程式開啟")
   ("Copy Path" . "拷貝路徑")
   ("Folder: " . "檔案夾：")
   ("Enclosing Folder" . "上層檔案夾")

@@ -545,6 +545,7 @@
   ("“%s” cannot be thrown away" . "“%s”不能扔掉")
   ("Rename to: " . "重新命名为：")
   ("New Folder…" . "新建文件夹…")
+  ("Open with System" . "使用系统默认应用打开")
   ("Copy Path" . "拷贝路径")
   ("Folder: " . "文件夹：")
   ("Enclosing Folder" . "上层文件夹")

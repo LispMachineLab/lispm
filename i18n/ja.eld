@@ -545,6 +545,7 @@
   ("“%s” cannot be thrown away" . "「%s」は捨てられません")
   ("Rename to: " . "新しい名前：")
   ("New Folder…" . "新規フォルダ…")
+  ("Open with System" . "標準アプリケーションで開く")
   ("Copy Path" . "パスをコピー")
   ("Folder: " . "フォルダ：")
   ("Enclosing Folder" . "親フォルダ")

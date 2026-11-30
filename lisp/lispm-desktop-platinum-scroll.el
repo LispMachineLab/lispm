@@ -191,6 +191,91 @@ It takes no focus and hooks run for new frames do not see it."
                              :ascent 100 :scale 1))
                      lispm-desktop-platinum--scroll-images))))))
 
+(declare-function doc-view-last-page-number "doc-view" ())
+(declare-function doc-view-goto-page "doc-view" (page))
+(declare-function doc-view-next-page "doc-view" (&optional arg))
+(declare-function doc-view-previous-page "doc-view" (&optional arg))
+(declare-function doc-view-next-line-or-next-page "doc-view" (&optional arg))
+(declare-function doc-view-previous-line-or-previous-page "doc-view" (&optional arg))
+(declare-function image-mode-window-get "image-mode" (prop &optional win))
+(declare-function image-get-display-property "image-mode" ())
+(declare-function image-display-size "image" (spec &optional pixels frame))
+(declare-function image-next-line "image" (&optional n))
+(declare-function image-previous-line "image" (&optional n))
+(declare-function image-scroll-up "image" (&optional n))
+(declare-function image-scroll-down "image" (&optional n))
+
+(defun lispm-desktop-platinum--window-thumb (window height)
+  "Compute the scroll bar thumb `(TOP . LENGTH)' for WINDOW of pixel HEIGHT."
+  (let ((buffer (window-buffer window)))
+    (with-current-buffer buffer
+      (cond ((derived-mode-p 'doc-view-mode)
+             (let ((page (or (and (fboundp 'image-mode-window-get)
+                                  (image-mode-window-get 'page window))
+                             1))
+                   (total (or (and (fboundp 'doc-view-last-page-number)
+                                   (ignore-errors (doc-view-last-page-number)))
+                              1)))
+               (and (> total 1)
+                    (lispm-ui-scroll-thumb height (1- page) page 0 total))))
+            ((derived-mode-p 'image-mode)
+             (when-let* ((spec (and (fboundp 'image-get-display-property)
+                                    (image-get-display-property)))
+                         (img-h (and (fboundp 'image-display-size)
+                                     (cdr (ignore-errors
+                                            (image-display-size spec t (window-frame window))))))
+                         ((> img-h height)))
+               (let* ((start (window-vscroll window t))
+                      (end (min img-h (+ start height))))
+                 (lispm-ui-scroll-thumb height start end 0 img-h))))
+            (t
+             (lispm-ui-scroll-thumb height (window-start window)
+                                    (window-end window t)
+                                    (point-min) (point-max)))))))
+
+(defun lispm-desktop-platinum--scroll-step-fn (window down-p unit)
+  "Return a zero-arg function scrolling WINDOW in direction DOWN-P by UNIT."
+  (let ((mode (buffer-local-value 'major-mode (window-buffer window)))
+        (lines (if (eq unit 'wheel) 3 1)))
+    (cond ((provided-mode-derived-p mode 'doc-view-mode)
+           (cond ((and down-p (eq unit 'page)) #'doc-view-next-page)
+                 ((eq unit 'page) #'doc-view-previous-page)
+                 (down-p (lambda () (doc-view-next-line-or-next-page lines)))
+                 (t (lambda () (doc-view-previous-line-or-previous-page lines)))))
+          ((provided-mode-derived-p mode 'image-mode)
+           (cond ((and down-p (eq unit 'page)) #'image-scroll-up)
+                 ((eq unit 'page) #'image-scroll-down)
+                 (down-p (lambda () (image-next-line lines)))
+                 (t (lambda () (image-previous-line lines)))))
+          ((and down-p (eq unit 'page)) #'scroll-up)
+          ((eq unit 'page) #'scroll-down)
+          (down-p (lambda () (scroll-up lines)))
+          (t (lambda () (scroll-down lines))))))
+
+(defun lispm-desktop-platinum--scroll-to-fraction (window fraction)
+  "Move WINDOW's viewport to FRACTION in `[0.0, 1.0]' during thumb drag."
+  (cond ((derived-mode-p 'doc-view-mode)
+         (let ((total (or (and (fboundp 'doc-view-last-page-number)
+                               (ignore-errors (doc-view-last-page-number)))
+                          1)))
+           (when (> total 1)
+             (doc-view-goto-page (max 1 (min total (1+ (round (* fraction (1- total))))))))))
+        ((derived-mode-p 'image-mode)
+         (when-let* ((spec (and (fboundp 'image-get-display-property)
+                                (image-get-display-property)))
+                     (img-h (cdr (ignore-errors
+                                   (image-display-size spec t (window-frame window)))))
+                     (inside (window-inside-pixel-edges window))
+                     (win-h (max 1 (- (nth 3 inside) (nth 1 inside))))
+                     ((> img-h win-h)))
+           (set-window-vscroll window (round (* fraction (- img-h win-h))) t)))
+        (t
+         (let* ((shown (- (window-end nil t) (window-start)))
+                (span (max 0 (- (point-max) (point-min) shown)))
+                (position (+ (point-min) (round (* fraction span)))))
+           (set-window-start nil (save-excursion (goto-char position)
+                                                 (line-beginning-position)))))))
+
 (defun lispm-desktop-platinum--scroll-update (window)
   "Bring WINDOW's scroll bar up to date: place it, size it, draw it."
   (let ((width lispm-ui-scroll-width)
@@ -207,11 +292,7 @@ It takes no focus and hooks run for new frames do not see it."
                  width))
            (y (nth 1 inside))
            (height (max 1 (- (nth 3 inside) y)))
-           (buffer (window-buffer window))
-           (thumb (with-current-buffer buffer
-                    (lispm-ui-scroll-thumb height (window-start window)
-                                           (window-end window t)
-                                           (point-min) (point-max))))
+           (thumb (lispm-desktop-platinum--window-thumb window height))
            (active (eq window (frame-selected-window (window-frame window))))
            (place (list x y height))
            (key (list lispm-ui-palette-generation (bound-and-true-p lispm-ui-look)
@@ -339,11 +420,7 @@ THUMB is its (TOP . LENGTH) when the drag began; FRAME holds the bar."
           (lispm-desktop-platinum--scroll-in
            window
            (lambda ()
-             (let* ((shown (- (window-end nil t) (window-start)))
-                    (span (max 0 (- (point-max) (point-min) shown)))
-                    (position (+ (point-min) (round (* fraction span)))))
-               (set-window-start nil (save-excursion (goto-char position)
-                                                     (line-beginning-position)))))))))))
+             (lispm-desktop-platinum--scroll-to-fraction window fraction))))))))
 
 (defun lispm-desktop-platinum-scroll-press (event)
   "Act on a press in a scroll bar, as Mac OS 9's scroll bars did.
@@ -361,12 +438,18 @@ drags the window's text along."
          (arrow (plist-get layout :arrow)))
     (when (window-live-p window)
       (cond ((<= (plist-get layout :down) y (+ (plist-get layout :down) arrow -1))
-             (lispm-desktop-platinum--scroll-repeat window (lambda () (scroll-up 1))))
+             (lispm-desktop-platinum--scroll-repeat
+              window (lispm-desktop-platinum--scroll-step-fn window t 'line)))
             ((<= (plist-get layout :up) y (+ (plist-get layout :up) arrow -1))
-             (lispm-desktop-platinum--scroll-repeat window (lambda () (scroll-down 1))))
+             (lispm-desktop-platinum--scroll-repeat
+              window (lispm-desktop-platinum--scroll-step-fn window nil 'line)))
             ((null thumb))
-            ((< y (car thumb)) (lispm-desktop-platinum--scroll-repeat window #'scroll-down))
-            ((>= y (+ (car thumb) (cdr thumb))) (lispm-desktop-platinum--scroll-repeat window #'scroll-up))
+            ((< y (car thumb))
+             (lispm-desktop-platinum--scroll-repeat
+              window (lispm-desktop-platinum--scroll-step-fn window nil 'page)))
+            ((>= y (+ (car thumb) (cdr thumb)))
+             (lispm-desktop-platinum--scroll-repeat
+              window (lispm-desktop-platinum--scroll-step-fn window t 'page)))
             (t (lispm-desktop-platinum--scroll-drag window frame (- y (car thumb)) thumb))))))
 
 (defun lispm-desktop-platinum-scroll-wheel (event)
@@ -375,9 +458,10 @@ drags the window's text along."
   (let ((window (frame-parameter (window-frame (posn-window (event-start event)))
                                  'lispm-desktop-platinum-scroll-target)))
     (when (window-live-p window)
-      (lispm-desktop-platinum--scroll-in window (if (eq (event-basic-type event) 'wheel-up)
-                                                    (lambda () (scroll-down 3))
-                                                  (lambda () (scroll-up 3)))))))
+      (lispm-desktop-platinum--scroll-in
+       window
+       (lispm-desktop-platinum--scroll-step-fn
+        window (not (eq (event-basic-type event) 'wheel-up)) 'wheel)))))
 
 (defun lispm-desktop-platinum-scroll-enable ()
   "Keep the scroll bars in step with windows, scrolling and selection."

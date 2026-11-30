@@ -39,14 +39,25 @@
 
 (defvar lispm-desktop-platinum-mode-line-format)
 (defvar doc-view-continuous)
+(defvar doc-view-resolution)
+(defvar hl-line-mode)
 (defvar dirvish-side-width)
 (defvar dirvish-quick-access-entries)
 
 (declare-function lispm-agents-buffer-label "lispm-agents" (&optional buffer))
+(declare-function hl-line-mode "hl-line" (&optional arg))
 
 (defun lispm-desktop-disable-display-line-numbers ()
   "Disable line numbers in the current buffer."
   (display-line-numbers-mode -1))
+
+(defun lispm-desktop-disable-viewer-decorations ()
+  "Disable line numbers, line wrapping, and row highlight in document viewers."
+  (display-line-numbers-mode -1)
+  (visual-line-mode -1)
+  (setq-local global-hl-line-mode nil)
+  (when (bound-and-true-p hl-line-mode)
+    (hl-line-mode -1)))
 
 (defun lispm-desktop-dired-plain-lines ()
   "Show dired listings without line numbers or visual line wrapping."
@@ -479,7 +490,11 @@ terminal, the fonts, and neither splash screen nor bell."
                '(lispm-desktop-sidebar-view-buffer-p lispm-desktop-sidebar-display-view))
   (setq switch-to-buffer-obey-display-actions t
         switch-to-buffer-in-dedicated-window 'pop)
-  (setq doc-view-continuous t)
+  (setq doc-view-continuous t
+        doc-view-resolution 192)
+  (unless (or (get 'large-file-warning-threshold 'saved-value)
+              (get 'large-file-warning-threshold 'customized-value))
+    (setq large-file-warning-threshold (* 64 1024 1024)))
   (set-face-attribute 'mode-line nil :height 120)
   (when (fboundp 'menu-bar-mode)
     (menu-bar-mode 1)
@@ -491,8 +506,10 @@ terminal, the fonts, and neither splash screen nor bell."
   (global-visual-line-mode 1)
   (global-display-line-numbers-mode 1)
   (global-hl-line-mode 1)
-  (dolist (hook '(eshell-mode-hook term-mode-hook shell-mode-hook eat-mode-hook doc-view-mode-hook treemacs-mode-hook))
+  (dolist (hook '(eshell-mode-hook term-mode-hook shell-mode-hook eat-mode-hook treemacs-mode-hook))
     (add-hook hook #'lispm-desktop-disable-display-line-numbers))
+  (dolist (hook '(doc-view-mode-hook image-mode-hook))
+    (add-hook hook #'lispm-desktop-disable-viewer-decorations))
   (lispm-desktop-setup-interface-packages))
 
 

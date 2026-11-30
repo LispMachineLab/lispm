@@ -36,6 +36,7 @@ test:
 	  -l test/lispm-desktop-update-safety-test.el \
 	  -l test/lispm-desktop-app-manager-test.el \
 	  -l test/lispm-desktop-auth-test.el \
+	  -l test/lispm-desktop-documents-test.el \
 	  -f ert-run-tests-batch-and-exit
 	EMACS="$(EMACS)" sh test/install-update-safety.sh
 

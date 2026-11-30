@@ -79,7 +79,7 @@
 (declare-function lispm-desktop-finder-home "lispm-desktop-finder" ())
 (declare-function lispm-desktop-finder-open-directory "lispm-desktop-finder" (directory))
 (declare-function lispm-desktop-finder-shown-p "lispm-desktop-finder" ())
-(declare-function lispm-desktop-finder-open "lispm-desktop-finder" ())
+(declare-function lispm-desktop-finder-open "lispm-desktop-finder" (&optional external))
 (declare-function lispm-desktop-finder-close "lispm-desktop-finder" ())
 (declare-function lispm-desktop-finder--buffer "lispm-desktop-finder" ())
 (declare-function lispm-desktop-finder-real-p "lispm-desktop-finder" ())

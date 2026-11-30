@@ -43,6 +43,9 @@
 (require 'lispm-desktop-i18n)
 
 (declare-function lispm-desktop-editor-activate "lispm-desktop-editor" ())
+(declare-function lispm-browser-available-p "lispm-browser" ())
+(declare-function lispm-browser-open-file "lispm-browser" (file &optional new-window))
+(declare-function lispm-desktop-needs-ensure "lispm-desktop-needs" (needs who &optional then))
 (declare-function lispm-ui-menu "lispm-ui-menu" (items &optional x y align))
 (declare-function lispm-desktop-popup-frame-xy "lispm-desktop-popup" (position))
 (declare-function lispm-desktop-popup-augment-items "lispm-desktop-popup" (items &optional window))
@@ -103,6 +106,7 @@
 (defalias 'lispm-desktop-finder-refresh #'lispm-finder-refresh)
 (defalias 'lispm-desktop-finder-folder-changed #'lispm-finder-folder-changed)
 (defalias 'lispm-desktop-finder-open #'lispm-finder-open)
+(defalias 'lispm-desktop-finder-open-external #'lispm-finder-open-external)
 (defalias 'lispm-desktop-finder--real-only #'lispm-finder--real-only)
 (defalias 'lispm-desktop-finder-new-folder #'lispm-finder-new-folder)
 (defalias 'lispm-desktop-finder--trash-action #'lispm-finder--trash-action)
@@ -159,10 +163,53 @@
   (interactive)
   (lispm-finder-make-alias))
 
+(defcustom lispm-desktop-pdf-viewer 'auto
+  "How Finder opens PDF documents on the desktop.
+`auto' opens PDFs in LispM's WebKit browser when available, else in Emacs
+`doc-view-mode' (offering to install Poppler if no PDF renderer exists);
+`editor' always uses Emacs `doc-view-mode'; `system' opens in the OS viewer."
+  :type '(choice (const :tag "WebKit browser when available" auto)
+                 (const :tag "Emacs DocView" editor)
+                 (const :tag "System viewer" system))
+  :group 'lispm-desktop)
+
+(defconst lispm-desktop-finder--office-extensions
+  '("docx" "pptx" "xlsx" "doc" "ppt" "xls" "odt" "ods" "odp" "pages" "numbers" "key")
+  "Office document extensions opened externally when `soffice' is absent.")
+
+(defun lispm-desktop-finder--open-pdf-in-editor (file)
+  "Open PDF FILE in Emacs `doc-view-mode', checking converter needs first."
+  (let ((open-it (lambda (&rest _)
+                   (lispm-desktop-editor-activate)
+                   (find-file file))))
+    (if (fboundp 'lispm-desktop-needs-ensure)
+        (lispm-desktop-needs-ensure
+         '((program "pdftoppm" :for "viewing PDF documents"
+                    :brew "poppler" :instead ("gs" "mutool")))
+         "Emacs"
+         open-it)
+      (funcall open-it))))
+
 (defun lispm-desktop-finder--edit (file)
-  "Open FILE in the editor, brought in front."
-  (lispm-desktop-editor-activate)
-  (find-file file))
+  "Open FILE from Finder: PDFs in WebKit or DocView, Office docs externally
+without `soffice', and all other files in the editor."
+  (let ((ext (downcase (or (file-name-extension file) ""))))
+    (cond ((equal ext "pdf")
+           (cond ((eq lispm-desktop-pdf-viewer 'system)
+                  (lispm-finder--open-external file))
+                 ((and (eq lispm-desktop-pdf-viewer 'auto)
+                       (fboundp 'lispm-browser-available-p)
+                       (lispm-browser-available-p)
+                       (fboundp 'lispm-browser-open-file))
+                  (lispm-browser-open-file file))
+                 (t
+                  (lispm-desktop-finder--open-pdf-in-editor file))))
+          ((and (member ext lispm-desktop-finder--office-extensions)
+                (null (executable-find "soffice")))
+           (lispm-finder--open-external file))
+          (t
+           (lispm-desktop-editor-activate)
+           (find-file file)))))
 
 (defun lispm-desktop-finder--buffer ()
   "Return the Finder window's buffer, made when missing."
@@ -356,6 +403,7 @@ DIRECTORY is a directory's name, or a key of `lispm-desktop-finder-folders'."
         (lispm-desktop-tr-noop "“%s” cannot be thrown away")
         (lispm-desktop-tr-noop "Rename to: ")
         (lispm-desktop-tr-noop "Open")
+        (lispm-desktop-tr-noop "Open with System")
         (lispm-desktop-tr-noop "New Folder…")
         (lispm-desktop-tr-noop "Rename…")
         (lispm-desktop-tr-noop "Make Alias on Desktop")

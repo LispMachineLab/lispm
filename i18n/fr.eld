@@ -545,6 +545,7 @@
   ("“%s” cannot be thrown away" . "« %s » ne peut pas être jeté")
   ("Rename to: " . "Renommer en : ")
   ("New Folder…" . "Nouveau dossier…")
+  ("Open with System" . "Ouvrir avec le système")
   ("Copy Path" . "Copier le chemin")
   ("Folder: " . "Dossier : ")
   ("Enclosing Folder" . "Dossier parent")
