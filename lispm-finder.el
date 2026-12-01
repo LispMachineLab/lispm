@@ -478,7 +478,8 @@ With prefix argument EXTERNAL, open a disk item in the system's default app."
   (if (lispm-finder--in lispm-finder--choosing)
       (lispm-finder-choose-open-or-confirm)
     (let ((action nil)
-          (ext-path nil))
+          (ext-path nil)
+          (edit-path nil))
       (lispm-finder--in
         (when-let* ((name lispm-finder--selected))
           (if (lispm-finder--folder lispm-finder--directory)
@@ -486,8 +487,9 @@ With prefix argument EXTERNAL, open a disk item in the system's default app."
             (let ((path (lispm-finder--child-path name lispm-finder--directory)))
               (cond (external (setq ext-path path))
                     ((file-directory-p path) (lispm-finder--go path t))
-                    (t (lispm-finder--edit path)))))))
+                    (t (setq edit-path path)))))))
       (cond (ext-path (lispm-finder--open-external ext-path))
+            (edit-path (lispm-finder--edit edit-path))
             (action (funcall action))))))
 
 (defun lispm-finder--real-only ()

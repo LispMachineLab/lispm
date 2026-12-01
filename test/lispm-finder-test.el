@@ -361,7 +361,17 @@ and exposes public aliases and keybindings for external packages."
           (should (equal ext-opened pdf))
           (setq ext-opened nil)
           (lispm-finder-open-external)
-          (should (equal ext-opened pdf)))
+          (should (equal ext-opened pdf))
+          ;; Opening a file runs `lispm-finder-open-file-function' outside
+          ;; `lispm-finder--in' so buffer switches persist after returning.
+          (let* ((dest (generate-new-buffer " *finder-open-dest*"))
+                 (lispm-finder-open-file-function
+                  (lambda (_f) (set-buffer dest))))
+            (unwind-protect
+                (progn
+                  (lispm-finder-open)
+                  (should (eq (current-buffer) dest)))
+              (kill-buffer dest))))
       (delete-directory dir t))))
 
 (ert-deftest lispm-finder-test-file-dialog-embeddable-types ()
