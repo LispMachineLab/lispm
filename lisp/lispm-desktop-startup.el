@@ -63,6 +63,7 @@
 (defvar lispm-services)
 (declare-function lispm-desktop-apps-activate "lispm-desktop-apps" (app))
 (declare-function lispm-desktop-editor-activate "lispm-desktop-editor" ())
+(declare-function lispm-desktop-editor-open-file "lispm-desktop-editor" (file))
 (declare-function lispm-desktop-finder-open-directory "lispm-desktop-finder" (directory))
 (declare-function lispm-service-name "lispm-services" (id))
 (declare-function lispm-service-start "lispm-services" (id &optional show))
@@ -389,7 +390,7 @@ be opened."
     ('file
      (let ((file (expand-file-name (plist-get item :file))))
        (cond ((file-directory-p file) (lispm-desktop-finder-open-directory file))
-             ((file-exists-p file) (lispm-desktop-editor-activate) (find-file file))
+             ((file-exists-p file) (lispm-desktop-editor-open-file file))
              (t (error (lispm-desktop-tr "No file %s") (abbreviate-file-name file))))))
     ('program
      (unless (lispm-desktop-startup-program-process item)

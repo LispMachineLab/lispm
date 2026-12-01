@@ -50,6 +50,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'project)
 (require 'seq)
 (require 'subr-x)
 (require 'lispm-desktop-core)
@@ -62,11 +63,18 @@
 (declare-function lispm-desktop-show-desktop "lispm-desktop-coherence" (&optional screen))
 (declare-function lispm-desktop-coherence-bring-in "lispm-desktop-coherence" (frame))
 (declare-function lispm-desktop-sidebar--call "lispm-desktop-sidebar" (view what))
+(declare-function lispm-desktop-sidebar--editable-buffer-p "lispm-desktop-sidebar" (buffer))
 (declare-function lispm-desktop-sidebar-current-view "lispm-desktop-sidebar" ())
+(declare-function lispm-desktop-sidebar-ensure "lispm-desktop-sidebar" (view &optional target-buffer select))
 (declare-function lispm-desktop-sidebar-select "lispm-desktop-sidebar" (view))
 (declare-function lispm-desktop-terminal-buffer-p "lispm-desktop-interface" (buffer))
 (declare-function lispm-desktop-main-area--windows "lispm-desktop-interface" ())
+(declare-function lispm-desktop-main-area-display-file "lispm-desktop-interface" (buffer alist))
+(declare-function lispm-desktop-workspace-enter "lispm-desktop-interface" (name &optional directory))
+(declare-function lispm-desktop-workspace-show-alone "lispm-desktop-interface" (buffer))
 (declare-function lispm-desktop-buffer-manager "lispm-desktop-buffer-manager" ())
+(declare-function lispm-agents-project-root "lispm-agents" (directory))
+(declare-function lispm-terminal-p "lispm-terminal" (&optional frame))
 (declare-function lispm-ui-menu-keyboard-p "lispm-ui-menu" (keys))
 (declare-function tabspaces--current-tab-name "tabspaces" ())
 (declare-function tabspaces-local-buffer-list "tabspaces" (&optional frame tabnum))
@@ -519,12 +527,77 @@ sending documents to the editor."
          (not (bound-and-true-p lispm-terminal-mode))
          (lispm-desktop-editor--document-p buffer))))
 
+(defun lispm-desktop-editor--clear-deferred-view ()
+  "Drop any deferred sidebar view queued for the active workspace tab."
+  (when-let* ((name (alist-get 'name (tab-bar--current-tab))))
+    (setq lispm-desktop-editor--views
+          (assoc-delete-all name lispm-desktop-editor--views))))
+
+(defun lispm-desktop-editor--file-like-buffer-p (buffer)
+  "Return non-nil when BUFFER visits an editable file or directory."
+  (and (buffer-live-p buffer)
+       (or (buffer-file-name buffer)
+           (with-current-buffer buffer
+             (derived-mode-p 'dired-mode)))
+       (or (not (fboundp 'lispm-desktop-sidebar--editable-buffer-p))
+           (lispm-desktop-sidebar--editable-buffer-p buffer))))
+
+(defun lispm-desktop-editor--file-workspace (buffer)
+  "Return `(NAME . ROOT)' of the workspace owning file or directory BUFFER."
+  (let* ((default-tab (or (bound-and-true-p tabspaces-default-tab) "Home"))
+         (dir (buffer-local-value 'default-directory buffer))
+         (proj (and dir (with-current-buffer buffer (project-current nil dir))))
+         (agent-root (and proj (fboundp 'lispm-agents-project-root)
+                          (lispm-agents-project-root dir)))
+         (root (cond ((and (stringp agent-root) (not (string-empty-p agent-root)))
+                      (directory-file-name (expand-file-name agent-root)))
+                     (proj
+                      (directory-file-name (expand-file-name (project-root proj))))))
+         (home (directory-file-name (expand-file-name "~"))))
+    (if (or (null root) (equal root home))
+        (cons default-tab nil)
+      (cons (file-name-nondirectory root) root))))
+
+(defun lispm-desktop-editor--show-file-buffer (buffer &optional select)
+  "Show file BUFFER in the editor's Files mode and return its window.
+When SELECT is non-nil, focus the target window and make BUFFER current."
+  (lispm-desktop-editor--unshade)
+  (let ((frame (lispm-desktop-editor-frame)))
+    (when (frame-live-p frame)
+      (select-frame-set-input-focus frame)))
+  (pcase-let ((`(,ws-name . ,ws-root) (lispm-desktop-editor--file-workspace buffer)))
+    (when (and (fboundp 'lispm-desktop-workspace-enter)
+               (lispm-desktop-workspace-enter ws-name ws-root))
+      (lispm-desktop-workspace-show-alone buffer)))
+  (lispm-desktop-editor--clear-deferred-view)
+  (lispm-desktop-sidebar-ensure 'files buffer select)
+  (let ((win (or (get-buffer-window buffer (selected-frame))
+                 (lispm-desktop-main-area-display-file buffer nil))))
+    (when (and select (window-live-p win))
+      (select-window win))
+    (lispm-desktop-editor--clear-deferred-view)
+    (when select
+      (set-buffer buffer))
+    win))
+
+(defun lispm-desktop-editor-open-file (file)
+  "Open FILE in the editor in Files mode and return its buffer."
+  (if (and (fboundp 'lispm-terminal-p) (lispm-terminal-p))
+      (find-file file)
+    (let ((buffer (find-file-noselect file)))
+      (lispm-desktop-editor-activate)
+      (lispm-desktop-editor--show-file-buffer buffer t)
+      buffer)))
+
 (defun lispm-desktop-editor-display (buffer alist)
   "Display BUFFER in the editor, brought in front first, per ALIST.
-This is a `display-buffer' action function."
+Editable file or directory buffers open in Files mode; this is a
+`display-buffer' action function."
   (lispm-desktop-editor-activate)
   (let ((lispm-desktop-editor--displaying t))
-    (display-buffer buffer (cons nil alist))))
+    (if (lispm-desktop-editor--file-like-buffer-p buffer)
+        (lispm-desktop-editor--show-file-buffer buffer)
+      (display-buffer buffer (cons nil alist)))))
 
 ;;;; Full screen and floating
 

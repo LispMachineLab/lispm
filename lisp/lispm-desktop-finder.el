@@ -43,6 +43,7 @@
 (require 'lispm-desktop-i18n)
 
 (declare-function lispm-desktop-editor-activate "lispm-desktop-editor" ())
+(declare-function lispm-desktop-editor-open-file "lispm-desktop-editor" (file))
 (declare-function lispm-browser-available-p "lispm-browser" ())
 (declare-function lispm-browser-open-file "lispm-browser" (file &optional new-window))
 (declare-function lispm-desktop-needs-ensure "lispm-desktop-needs" (needs who &optional then))
@@ -177,11 +178,15 @@
   '("docx" "pptx" "xlsx" "doc" "ppt" "xls" "odt" "ods" "odp" "pages" "numbers" "key")
   "Office document extensions opened externally when `soffice' is absent.")
 
+(defun lispm-desktop-finder--open-in-editor (file)
+  "Open FILE in the editor's Files mode, clearing Finder focus on success."
+  (prog1 (lispm-desktop-editor-open-file file)
+    (setq lispm-finder--had-focus nil)))
+
 (defun lispm-desktop-finder--open-pdf-in-editor (file)
   "Open PDF FILE in Emacs `doc-view-mode', checking converter needs first."
   (let ((open-it (lambda (&rest _)
-                   (lispm-desktop-editor-activate)
-                   (find-file file))))
+                   (lispm-desktop-finder--open-in-editor file))))
     (if (fboundp 'lispm-desktop-needs-ensure)
         (lispm-desktop-needs-ensure
          '((program "pdftoppm" :for "viewing PDF documents"
@@ -191,8 +196,9 @@
       (funcall open-it))))
 
 (defun lispm-desktop-finder--edit (file)
-  "Open FILE from Finder: PDFs in WebKit or DocView, Office docs externally
-without `soffice', and all other files in the editor."
+  "Open FILE from Finder according to its document type.
+PDFs open in WebKit or DocView, Office documents without `soffice' open
+externally, and all other files open in the editor's Files mode."
   (let ((ext (downcase (or (file-name-extension file) ""))))
     (cond ((equal ext "pdf")
            (cond ((eq lispm-desktop-pdf-viewer 'system)
@@ -208,8 +214,7 @@ without `soffice', and all other files in the editor."
                 (null (executable-find "soffice")))
            (lispm-finder--open-external file))
           (t
-           (lispm-desktop-editor-activate)
-           (find-file file)))))
+           (lispm-desktop-finder--open-in-editor file)))))
 
 (defun lispm-desktop-finder--buffer ()
   "Return the Finder window's buffer, made when missing."
