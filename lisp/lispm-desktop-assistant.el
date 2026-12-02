@@ -57,6 +57,8 @@
 (require 'lispm-ui-modal)
 (require 'lispm-desktop-i18n)
 
+(declare-function lispm-desktop-auth-prompt-active-p "lispm-desktop-auth" ())
+
 (defun lispm-desktop-assistant--theme-choices ()
   "Return the choices of the `lispm-desktop-theme' question from
 `lispm-desktop-themes': those with an `:assistant' specification, sorted by
@@ -1137,12 +1139,19 @@ page then stays, saying LispM is being set up, until
     (raise-frame frame)
     (select-frame-set-input-focus frame)))
 
+(defun lispm-desktop-assistant--auth-active-p ()
+  "Return non-nil when an Auth password prompt or lock screen is active."
+  (and (fboundp 'lispm-desktop-auth-prompt-active-p)
+       (lispm-desktop-auth-prompt-active-p)))
+
 (defun lispm-desktop-assistant-ensure-progress (&optional status)
-  "Ensure the assistant's Platinum progress page is visible during setup."
+  "Ensure the assistant's Platinum progress page is visible during setup.
+Optional STATUS updates the setup stage label when non-nil."
   (when (and (not noninteractive)
              (not (daemonp))
              (not (equal (terminal-name) "initial_terminal"))
              (not (lispm-desktop-assistant--focus-mode-p))
+             (not (lispm-desktop-assistant--auth-active-p))
              (or (lispm-desktop-assistant-available-p)
                  (not (display-graphic-p))))
     (let ((root (lispm-desktop-assistant--root-frame)))
@@ -1470,41 +1479,44 @@ in Focus Mode, prompt with `y-or-n-p'."
 (declare-function lispm-desktop-deps--required "lispm-desktop-deps" ())
 
 (defun lispm-desktop-assistant--package-operation (original &rest args)
-  "Capture messages and update progress during package operation ORIGINAL."
-  (when (and (bound-and-true-p lispm-desktop-setup--in-progress)
-             (not (lispm-desktop-assistant--visible-p)))
-    (lispm-desktop-assistant-ensure-progress lispm-desktop-assistant--setup-stage))
-  (when (and (lispm-desktop-assistant--visible-p)
-             (package-desc-p (car args))
-             lispm-desktop-assistant--last-page)
-    (let* ((desc (car args))
-           (name (package-desc-name desc))
-           (counts (or lispm-desktop-assistant--package-count
-                       (setq lispm-desktop-assistant--package-count
-                             (cons 0 (max 1 (length (ignore-errors
-                                                      (when (fboundp 'lispm-desktop-deps--required)
-                                                        (package-compute-transaction
-                                                         nil (lispm-desktop-deps--required))))))))))
-           (installed (1+ (car counts)))
-           (total (max installed (cdr counts)))
-           (page (copy-sequence lispm-desktop-assistant--last-page)))
-      (setcar counts installed)
-      (setcdr counts total)
-      (setq page (plist-put page :subprogress (* 0.9 (/ (float installed) (float total))))
-            page (plist-put page :status
-                            (if (> total 1)
-                                (lispm-desktop-assistant--tr-status
-                                 "Installing package: %s (%d / %d)…" name installed total)
-                              (lispm-desktop-assistant--tr-status
-                               "Installing package: %s…" name))))
-      (lispm-desktop-assistant--show page nil nil)))
-  (if (or (not (lispm-desktop-assistant--visible-p))
-          (> lispm-desktop-assistant--package-depth 0))
+  "Capture messages and update progress during package operation ORIGINAL.
+ARGS are forwarded to ORIGINAL."
+  (if (lispm-desktop-assistant--auth-active-p)
       (apply original args)
-    (let ((lispm-desktop-assistant--package-depth (1+ lispm-desktop-assistant--package-depth)))
-      (advice-add 'message :around #'lispm-desktop-assistant--package-message)
-      (unwind-protect (apply original args)
-        (advice-remove 'message #'lispm-desktop-assistant--package-message)))))
+    (when (and (bound-and-true-p lispm-desktop-setup--in-progress)
+               (not (lispm-desktop-assistant--visible-p)))
+      (lispm-desktop-assistant-ensure-progress lispm-desktop-assistant--setup-stage))
+    (when (and (lispm-desktop-assistant--visible-p)
+               (package-desc-p (car args))
+               lispm-desktop-assistant--last-page)
+      (let* ((desc (car args))
+             (name (package-desc-name desc))
+             (counts (or lispm-desktop-assistant--package-count
+                         (setq lispm-desktop-assistant--package-count
+                               (cons 0 (max 1 (length (ignore-errors
+                                                        (when (fboundp 'lispm-desktop-deps--required)
+                                                          (package-compute-transaction
+                                                           nil (lispm-desktop-deps--required))))))))))
+             (installed (1+ (car counts)))
+             (total (max installed (cdr counts)))
+             (page (copy-sequence lispm-desktop-assistant--last-page)))
+        (setcar counts installed)
+        (setcdr counts total)
+        (setq page (plist-put page :subprogress (* 0.9 (/ (float installed) (float total))))
+              page (plist-put page :status
+                              (if (> total 1)
+                                  (lispm-desktop-assistant--tr-status
+                                   "Installing package: %s (%d / %d)…" name installed total)
+                                (lispm-desktop-assistant--tr-status
+                                 "Installing package: %s…" name))))
+        (lispm-desktop-assistant--show page nil nil)))
+    (if (or (not (lispm-desktop-assistant--visible-p))
+            (> lispm-desktop-assistant--package-depth 0))
+        (apply original args)
+      (let ((lispm-desktop-assistant--package-depth (1+ lispm-desktop-assistant--package-depth)))
+        (advice-add 'message :around #'lispm-desktop-assistant--package-message)
+        (unwind-protect (apply original args)
+          (advice-remove 'message #'lispm-desktop-assistant--package-message))))))
 
 (defun lispm-desktop-assistant-close ()
   "Put the assistant's page away, if it is shown."

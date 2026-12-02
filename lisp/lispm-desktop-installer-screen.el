@@ -14,6 +14,8 @@
 (require 'subr-x)
 (require 'svg)
 
+(declare-function lispm-desktop-auth-prompt-active-p "lispm-desktop-auth" ())
+
 (defconst lispm-desktop-installer-screen--logo
   (expand-file-name "../icons/lispm-lambda.png"
                     (file-name-directory (or load-file-name buffer-file-name)))
@@ -611,9 +613,13 @@
     (advice-add 'lispm-desktop-deps-ensure :around #'lispm-desktop-installer-screen--ensure)))
 
 (defun lispm-desktop-installer-screen-ensure (&optional status)
-  "Start the early installer screen on demand when an install or update begins."
+  "Start the early installer screen on demand when an install or update begins.
+Optional STATUS updates the installer status line when non-nil."
   (when (and (not noninteractive)
              (not (daemonp))
+             (not lispm-desktop-installer-screen--locked)
+             (not (and (fboundp 'lispm-desktop-auth-prompt-active-p)
+                       (lispm-desktop-auth-prompt-active-p)))
              (not (and (fboundp 'lispm-desktop-assistant--visible-p)
                        (lispm-desktop-assistant--visible-p))))
     (unless lispm-desktop-installer-screen--active

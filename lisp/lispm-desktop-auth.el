@@ -101,8 +101,11 @@
 (defvar lispm-auth-auto-lock-hook)
 (defvar lispm--auth-started)
 (defvar lispm-desktop--screen)
+(defvar lispm-desktop-installer-screen--locked)
 (defvar lispm-desktop-auth--locking nil
   "Non-nil while `lispm-desktop-auth--lock-screen' is active.")
+(defvar lispm-desktop-auth--prompting nil
+  "Non-nil while LispM Auth is reading a password interactively.")
 (defconst lispm-desktop-auth--directory
   (file-name-directory
    (directory-file-name (file-name-directory (or load-file-name buffer-file-name))))
@@ -671,16 +674,27 @@ PAGE is a page asking for LispM's password; PALETTE colours it."
              (and (bound-and-true-p lispm-desktop--set-up)
                   (not (bound-and-true-p lispm-desktop-setup--in-progress)))))))
 
+(defun lispm-desktop-auth-prompt-active-p ()
+  "Return non-nil when an Auth password page or lock screen is active."
+  (or (bound-and-true-p lispm-desktop-auth--locking)
+      (bound-and-true-p lispm-desktop-auth--prompting)
+      (bound-and-true-p lispm-desktop-installer-screen--locked)
+      (when-let* ((buf (get-buffer " *LispM Password*")))
+        (and (buffer-live-p buf)
+             (window-live-p (get-buffer-window buf t))))))
+
 (defun lispm-desktop-auth--around-page-read (orig prompt confirm message)
   "Open a dedicated Platinum dialog frame for password prompts when needed.
+ORIG is `lispm-auth--page-read', called with PROMPT, CONFIRM and MESSAGE.
 Used when LispM is started hidden for a standalone application, when the
 desktop is out of sight, when `lispm-auth-page-windowed' is non-nil,
 when the selected frame is a floating or Coherence window, or whenever
 the desktop has finished setting up and prompts on demand."
-  (if (lispm-desktop-auth--dialog-prompt-p)
-      (lispm-desktop-auth--call-in-dialog
-       (lambda () (funcall orig prompt confirm message)))
-    (funcall orig prompt confirm message)))
+  (let ((lispm-desktop-auth--prompting t))
+    (if (lispm-desktop-auth--dialog-prompt-p)
+        (lispm-desktop-auth--call-in-dialog
+         (lambda () (funcall orig prompt confirm message)))
+      (funcall orig prompt confirm message))))
 
 (defun lispm-desktop-auth--main-leaf-window (frame)
   "Return a live non-side leaf window on FRAME, or its first live window."

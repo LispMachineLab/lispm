@@ -148,6 +148,9 @@
 (require 'lispm-desktop-markdown)
 (require 'lispm-desktop-tty-images)
 (require 'lispm-ui-frp)
+
+(declare-function lispm-desktop-auth-prompt-active-p "lispm-desktop-auth" ())
+(defvar lispm-desktop-setup--in-progress)
 (require 'lispm-exec)
 
 (declare-function lispm-desktop-kernel-exec "lispm-desktop-kernel" (program args callback &rest keys))
@@ -856,9 +859,11 @@ each check of them, and after each install, uninstall and update."
 at every start: the catalogs are read from their clones first, when they
 were not yet.  A skill new in a catalog comes so to what was installed
 before."
-  (unless lispm-desktop-store--catalogs
-    (lispm-desktop-store-read-catalogs))
-  (lispm-desktop-store--sync-skills))
+  (if (and (not noninteractive) (lispm-desktop-store--startup-blocked-p))
+      (run-with-idle-timer 2 nil #'lispm-desktop-store--sync-skills-at-start)
+    (unless lispm-desktop-store--catalogs
+      (lispm-desktop-store-read-catalogs))
+    (lispm-desktop-store--sync-skills)))
 
 (defun lispm-desktop-store--changed-skills (id)
   "Return the skills installed with the item ID whose file its catalog
@@ -2162,25 +2167,33 @@ language LispM speaks, see `lispm-desktop-platinum-quoted-names'."
              (list id :name (or (plist-get (lispm-desktop-store--installed id) :name) (symbol-name id))))
            ids)))
 
+(defun lispm-desktop-store--startup-blocked-p ()
+  "Return non-nil while setup or an Auth lock screen blocks startup tasks."
+  (or (bound-and-true-p lispm-desktop-setup--in-progress)
+      (and (fboundp 'lispm-desktop-auth-prompt-active-p)
+           (lispm-desktop-auth-prompt-active-p))))
+
 (defun lispm-desktop-store--install-updates ()
   "Install the updates found, quietly, in the background as installs go;
 an application open waits for its window to close, and an update
 failing is said and left for later."
   (setq lispm-desktop-store--update-timer nil)
   (when lispm-desktop-store-update-automatically
-    (let ((waiting nil))
-      (dolist (id (lispm-desktop-store-updates))
-        (cond ((lispm-desktop-app-window-open-p id) (push id waiting))
-              ;; Being updated already, or waiting to be.
-              ((lispm-desktop-store--busy-p id))
-              ;; Each says when it is done, or why it failed.
-              (t (condition-case err
-                     (lispm-desktop-store-update id t)
-                   (error (message (lispm-desktop-tr "App Store: %s could not be updated: %s")
-                                   id (error-message-string err)))))))
-      (run-hooks 'lispm-desktop-update-changed-hook)
-      (when waiting
-        (lispm-desktop-store--install-updates-later)))))
+    (if (lispm-desktop-store--startup-blocked-p)
+        (lispm-desktop-store--install-updates-later)
+      (let ((waiting nil))
+        (dolist (id (lispm-desktop-store-updates))
+          (cond ((lispm-desktop-app-window-open-p id) (push id waiting))
+                ;; Being updated already, or waiting to be.
+                ((lispm-desktop-store--busy-p id))
+                ;; Each says when it is done, or why it failed.
+                (t (condition-case err
+                       (lispm-desktop-store-update id t)
+                     (error (message (lispm-desktop-tr "App Store: %s could not be updated: %s")
+                                     id (error-message-string err)))))))
+        (run-hooks 'lispm-desktop-update-changed-hook)
+        (when waiting
+          (lispm-desktop-store--install-updates-later))))))
 
 (defun lispm-desktop-store--install-updates-later ()
   "Install the updates found once LispM has been idle a minute, when they
@@ -5230,17 +5243,19 @@ the App Store for inspection and can be retried at the next start."
   "Begin installing defaults without waiting for the network.
 Use cached catalogs first; fetch them when a pending default is absent.
 The catalog-ready path queues any defaults found after the fetch."
-  (when (lispm-desktop-store--pending-defaults)
-    (lispm-desktop-store-read-catalogs)
-    (lispm-desktop-store--install-defaults)
-    (when (and (not lispm-desktop-store--checking)
-               (seq-some (lambda (id) (not (assq id (lispm-desktop-store-items))))
-                          (lispm-desktop-store--pending-defaults)))
-      (condition-case err
-          (lispm-desktop-store-check-for-updates)
-        (error (message (lispm-desktop-tr "App Store: %s: %s")
-                        (mapconcat #'symbol-name (lispm-desktop-store--pending-defaults) ", ")
-                        (error-message-string err)))))))
+  (if (and (not noninteractive) (lispm-desktop-store--startup-blocked-p))
+      (run-with-idle-timer 2 nil #'lispm-desktop-store--start-defaults)
+    (when (lispm-desktop-store--pending-defaults)
+      (lispm-desktop-store-read-catalogs)
+      (lispm-desktop-store--install-defaults)
+      (when (and (not lispm-desktop-store--checking)
+                 (seq-some (lambda (id) (not (assq id (lispm-desktop-store-items))))
+                           (lispm-desktop-store--pending-defaults)))
+        (condition-case err
+            (lispm-desktop-store-check-for-updates)
+          (error (message (lispm-desktop-tr "App Store: %s: %s")
+                          (mapconcat #'symbol-name (lispm-desktop-store--pending-defaults) ", ")
+                          (error-message-string err))))))))
 
 (defun lispm-desktop-store-install-defaults-batch ()
   "Install the distribution's defaults before its batch installer exits.

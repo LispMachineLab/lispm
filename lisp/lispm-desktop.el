@@ -4,7 +4,7 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm-desktop
-;; Version: 0.28.5
+;; Version: 0.28.6
 ;; Package-Requires: ((emacs "30.1") (avy "0") (cape "0") (consult "0")
 ;;                    (corfu "0") (dirvish "0") (dracula-theme "0")
 ;;                    (eat "0") (embark "0") (embark-consult "0")
@@ -331,11 +331,13 @@ boxes.  A download that fails, as offline, is only reported."
   ;; until `window-setup-hook' (`lispm-desktop-standalone--hide-at-start') so
   ;; `redisplay' during `init.el' never maps the hidden desktop frame.
   (lispm-desktop-assistant-progress 3 4 "Preparing password protection")
-  (if (lispm-desktop-auth-prepare)
-      (unless (lispm-desktop-auth-started-hidden-p)
-        (lispm-desktop-auth-setup))
-    (when (lispm-desktop-auth-started-hidden-p)
-      (lispm-desktop-auth-ensure)))
+  (let ((prepared (lispm-desktop-auth-prepare)))
+    (lispm-desktop--remove-package-assistant-advice)
+    (if prepared
+        (unless (lispm-desktop-auth-started-hidden-p)
+          (lispm-desktop-auth-setup))
+      (when (lispm-desktop-auth-started-hidden-p)
+        (lispm-desktop-auth-ensure))))
   (lispm-agents-setup-claude)
   (lispm-agents-setup-codex)
   ;; After the agents, whose sessions it reads; off unless asked for.
@@ -380,14 +382,24 @@ are set up as there; then the first frame becomes the terminal, see
   ;; Focus Mode is LispM itself: it declares even when Control Panels has
   ;; revoked the desktop's declaration.
   (lispm-desktop-assistant-progress 2 3 "Preparing password protection")
+  (lispm-desktop--remove-package-assistant-advice)
   (lispm-desktop-auth-start-lispm)
   (lispm-desktop-store-startup t)
   (lispm-desktop-setup-kernel)
   (add-hook 'window-setup-hook #'lispm-desktop-start-as--open-terminal)
   (lispm-desktop-assistant-progress 3 3 "Synchronous setup finished"))
 
+(defun lispm-desktop--remove-package-assistant-advice ()
+  "Detach Setup Assistant advice from package archive operations."
+  (advice-remove 'package-refresh-contents #'lispm-desktop-assistant--package-operation)
+  (advice-remove 'package-install-from-archive #'lispm-desktop-assistant--package-operation))
+
 (defun lispm-desktop--clear-startup-hooks ()
-  "Remove deferred `window-setup-hook' functions after an aborted setup."
+  "Remove deferred `window-setup-hook' functions and timers after aborted setup."
+  (when (and (boundp 'lispm-desktop-update--timer)
+             (timerp lispm-desktop-update--timer))
+    (cancel-timer lispm-desktop-update--timer)
+    (setq lispm-desktop-update--timer nil))
   (dolist (fn '(lispm-desktop-activate
                 lispm-desktop--show-startup-view
                 lispm-desktop-start-as--open-terminal
@@ -446,8 +458,7 @@ when LispM starts as that, see `lispm-desktop-start-as'."
       (unless completed
         (setq lispm-desktop--set-up previously-set-up)
         (lispm-desktop--clear-startup-hooks))
-      (advice-remove 'package-refresh-contents #'lispm-desktop-assistant--package-operation)
-      (advice-remove 'package-install-from-archive #'lispm-desktop-assistant--package-operation)
+      (lispm-desktop--remove-package-assistant-advice)
       (when (and (bound-and-true-p lispm-desktop-deps--fast-install-active)
                  (fboundp 'lispm-desktop-deps-disable-fast-install))
         (lispm-desktop-deps-disable-fast-install))
