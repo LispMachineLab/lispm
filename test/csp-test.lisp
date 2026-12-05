@@ -1,4 +1,4 @@
-;;;; csp-test.lisp --- Tests of lock-free CSP channels, cancel gates and work groups
+;;;; csp-test.lisp --- Tests of CSP channels, cancel gates and work groups
 
 ;; Copyright (C) 2026  Ryan.K
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
@@ -28,6 +28,151 @@
     (is (eq :one (lispm-kernel/csp:mbox-recv mb :timeout 1)))
     (is (equal '(:two :three) (lispm-kernel/csp:mbox-drain mb)))
     (is (lispm-kernel/csp:mbox-empty-p mb))))
+
+(deftest csp-mbox-nil-and-limited-drain ()
+  (let ((mb (lispm-kernel/csp:make-mbox)))
+    (is (equal '(nil nil) (multiple-value-list (lispm-kernel/csp:mbox-recv mb :timeout 0))))
+    (is (null (lispm-kernel/csp:mbox-send mb nil)))
+    (is (eq :one (lispm-kernel/csp:mbox-send mb :one)))
+    (is (eq :two (lispm-kernel/csp:mbox-send mb :two)))
+    (is (equal '() (lispm-kernel/csp:mbox-drain mb 0)))
+    (is (equal '(nil t) (multiple-value-list (lispm-kernel/csp:mbox-try-recv mb))))
+    (is (equal '(:one) (lispm-kernel/csp:mbox-drain mb 1)))
+    (is (= 1 (lispm-kernel/csp:mbox-count mb)))
+    (is (equal '(:two t) (multiple-value-list (lispm-kernel/csp:mbox-recv mb :timeout 0))))
+    (is (lispm-kernel/csp:mbox-empty-p mb))))
+
+(deftest csp-mbox-wakes-parked-receivers ()
+  (let* ((mb (lispm-kernel/csp:make-mbox))
+         (receivers (loop repeat 4
+                          collect (sb-thread:make-thread
+                                   (lambda ()
+                                     (multiple-value-list
+                                      (lispm-kernel/csp:mbox-recv mb :timeout 3)))))))
+    ;; Native builds publish one flag per blocked receiver. Wait for all of
+    ;; them before sending; this covers the register/recheck/park boundary
+    ;; without assuming that a fixed sleep puts a thread there.
+    (when (lispm-kernel/csp::mbox-native-p mb)
+      (is (sb-ext:wait-for (= 4 (length (lispm-kernel/csp::mbox-waiters mb))) :timeout 2)))
+    (dotimes (i 4) (lispm-kernel/csp:mbox-send mb i))
+    (let ((received (mapcar (lambda (thread)
+                              (sb-thread:join-thread thread :timeout 4 :default :timeout))
+                            receivers)))
+      (is (every (lambda (result) (and (consp result) (second result))) received))
+      (when (every #'consp received)
+        (is (equal '(0 1 2 3) (sort (mapcar #'first received) #'<)))))
+    (is (null (lispm-kernel/csp::mbox-waiters mb)))
+    (is (lispm-kernel/csp:mbox-empty-p mb))))
+
+(deftest csp-mbox-timeout-unregisters-waiter ()
+  (let* ((mb (lispm-kernel/csp:make-mbox))
+         (receiver (sb-thread:make-thread
+                    (lambda ()
+                      (multiple-value-list (lispm-kernel/csp:mbox-recv mb :timeout 0.03))))))
+    (is (equal '(nil nil) (sb-thread:join-thread receiver :timeout 2 :default :timeout)))
+    (is (null (lispm-kernel/csp::mbox-waiters mb)))
+    (signals sb-sys:deadline-timeout
+      (sb-sys:with-deadline (:seconds 0.03)
+        (lispm-kernel/csp:mbox-recv mb)))
+    (is (null (lispm-kernel/csp::mbox-waiters mb)))
+    (lispm-kernel/csp:mbox-send mb :after-timeout)
+    (is (eq :after-timeout (lispm-kernel/csp:mbox-recv mb :timeout 0)))))
+
+(deftest csp-mbox-wake-before-park-is-sticky ()
+  (let ((mb (lispm-kernel/csp:make-mbox)))
+    (when (lispm-kernel/csp::mbox-native-p mb)
+      (let ((waiter (make-array 1 :element-type '(unsigned-byte 32) :initial-element 0)))
+        (lispm-kernel/csp::add-mbox-waiter mb waiter)
+        (unwind-protect
+             (progn
+               (lispm-kernel/csp:mbox-send mb :early)
+               ;; The wake syscall has already returned. Compare-and-park
+               ;; must still refuse to sleep on an already marked latch.
+               (is (= 1 (aref waiter 0)))
+               (sb-sys:with-pinned-objects (waiter)
+                 (let ((word (sb-sys:vector-sap waiter)))
+                   ;; Linux reports a comparison failure (-1); Darwin can
+                   ;; report immediate success (0). A timed-out park (1)
+                   ;; is wrong when the expected word does not match.
+                   (is (member (lispm-kernel/csp::%mbox-futex-wait word 0 0 100000)
+                               '(-1 0)))
+                   ;; With a matching word and no waker, this same ABI
+                   ;; must report timeout rather than silently skipping.
+                   (is (= 1 (lispm-kernel/csp::%mbox-futex-wait word 1 0 10000)))))
+               (is (eq :early (lispm-kernel/csp:mbox-recv mb :timeout 0))))
+          (lispm-kernel/csp::remove-mbox-waiter mb waiter))))))
+
+(deftest csp-mbox-portable-receive-fallback ()
+  (let* ((mb (lispm-kernel/csp::%make-mbox (sb-concurrency:make-queue) nil))
+         (receiver (sb-thread:make-thread
+                    (lambda ()
+                      (multiple-value-list (lispm-kernel/csp:mbox-recv mb :timeout 2))))))
+    (lispm-kernel/csp:mbox-send mb nil)
+    (is (equal '(nil t) (sb-thread:join-thread receiver :timeout 3 :default :timeout)))
+    (is (equal '(nil nil) (multiple-value-list (lispm-kernel/csp:mbox-recv mb :timeout 0.005))))
+    (signals sb-sys:deadline-timeout
+      (sb-sys:with-deadline (:seconds 0.02)
+        (lispm-kernel/csp:mbox-recv mb)))
+    (is (null (lispm-kernel/csp::mbox-waiters mb)))
+    (is (lispm-kernel/csp:mbox-empty-p mb))))
+
+(deftest csp-mbox-parked-waiters-survive-gc-and-interrupt ()
+  (let ((mb (lispm-kernel/csp:make-mbox)))
+    (when (lispm-kernel/csp::mbox-native-p mb)
+      (let* ((interrupted (lispm-kernel/csp:make-mbox))
+             (receive (lambda () (lispm-kernel/csp:mbox-recv mb :timeout 5)))
+             (first (sb-thread:make-thread receive))
+             (second (sb-thread:make-thread receive)))
+        (is (sb-ext:wait-for (= 2 (length (lispm-kernel/csp::mbox-waiters mb))) :timeout 2))
+        (sb-ext:gc :full t)
+        (sb-thread:interrupt-thread
+         first (lambda () (lispm-kernel/csp:mbox-send interrupted :resumed)))
+        (is (eq :resumed (lispm-kernel/csp:mbox-recv interrupted :timeout 2)))
+        (lispm-kernel/csp:mbox-send mb :one)
+        (lispm-kernel/csp:mbox-send mb :two)
+        (let ((values (mapcar (lambda (th)
+                               (sb-thread:join-thread th :timeout 6 :default :timeout))
+                             (list first second))))
+          (is (or (equal '(:one :two) values) (equal '(:two :one) values))))
+        (is (null (lispm-kernel/csp::mbox-waiters mb)))))))
+
+(deftest csp-mbox-mpmc-no-loss-or-duplicates ()
+  (let* ((mb (lispm-kernel/csp:make-mbox))
+         (per-sender 1500)
+         (senders 5)
+         (receivers 4)
+         (consumers
+           (loop repeat receivers
+                 collect
+                 (sb-thread:make-thread
+                  (lambda ()
+                    (loop with seen = nil
+                          do (multiple-value-bind (item present-p)
+                                 (lispm-kernel/csp:mbox-recv mb :timeout 5)
+                               (cond ((not present-p) (return :timeout))
+                                     ((eq item :end) (return seen))
+                                     (t (push item seen)))))))))
+         (producers
+           (loop for id below senders
+                 collect
+                 (let ((first (* id per-sender)))
+                   (sb-thread:make-thread
+                    (lambda ()
+                      (dotimes (i per-sender)
+                        (lispm-kernel/csp:mbox-send mb (+ first i)))
+                      :done))))))
+    (dolist (thread producers)
+      (is (eq :done (sb-thread:join-thread thread :timeout 5 :default :timeout))))
+    (dotimes (i receivers) (lispm-kernel/csp:mbox-send mb :end))
+    (let ((batches (mapcar (lambda (thread)
+                            (sb-thread:join-thread thread :timeout 6 :default :timeout))
+                          consumers)))
+      (is (every #'listp batches))
+      (when (every #'listp batches)
+        (is (equal (loop for i below (* senders per-sender) collect i)
+                   (sort (apply #'append batches) #'<)))))
+    (is (= 0 (lispm-kernel/csp:mbox-count mb)))
+    (is (null (lispm-kernel/csp::mbox-waiters mb)))))
 
 (deftest csp-cancel-token-hooks-and-immediate-wake ()
   (let ((token (lispm-kernel/csp:make-cancel-token :name "test-cancel"))

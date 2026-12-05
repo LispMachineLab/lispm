@@ -41,6 +41,25 @@ symbols.
 The kernel says `(hello :protocol 1 :pid … :lisp … :jobs …)` first. Emacs
 refuses a kernel of another protocol.
 
+## Mailboxes
+
+Mailboxes use SBCL's CAS FIFO queue directly; they do not use its
+mutex-backed mailbox semaphore. A parked receiver registers a private
+one-word latch and rechecks the queue before sleeping. Sending publishes
+a message before marking and waking registered latches, so a receiver
+which starts waiting concurrently either finds the message or sees a
+set latch. The send path does not take a mailbox mutex or wait for a
+receiver. Wakeup work is proportional to the number of registered
+receivers; typical protocol mailboxes have only one.
+
+On SBCL builds with the native futex ABI, waiting uses an OS compare and
+park (Linux futex or Darwin ulock, enabled by default on macOS ARM64 in
+SBCL 2.6.9). Other builds, including default Intel macOS builds without
+that ABI, use receive-side sleep backoff from 1 to 10 ms: this can increase
+wake latency and causes some periodic idle wakeups. This describes the
+mailbox path, not a global lock-freedom guarantee: cancellation and batch
+completion still use SBCL gates, which take internal locks.
+
 ## Requests
 
 Emacs chooses each request's ID. Every request gets exactly one `done`,

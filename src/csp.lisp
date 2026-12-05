@@ -1,4 +1,4 @@
-;;;; csp.lisp --- Lock-free CSP channels, cancel gates, credit sinks and work groups
+;;;; csp.lisp --- CSP channels, cancel gates, credit sinks and work groups
 
 ;; Copyright (C) 2026  Ryan.K
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
@@ -16,8 +16,9 @@
 ;; You should have received a copy of the GNU Affero General Public License
 ;; along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-;;; Core CSP primitives built directly atop SBCL's lock-free `:sb-concurrency'
-;;; CAS queues, mailboxes and broadcast gates, without domain mutexes:
+;;; CSP primitives built atop SBCL CAS queues, native mailbox wakeups,
+;;; and broadcast gates. Only the mailbox path is addressed by the native
+;;; wakeup implementation below; SBCL broadcast gates retain their locks.
 ;;;
 ;;;   mbox          multi-producer mailbox channel for fan-in event loops
 ;;;   cancel-token  broadcast cancellation channel (analogous to Go ctx.Done)
@@ -28,51 +29,152 @@
 
 ;;;; Mailboxes (unbounded MPSC/MPMC channels)
 
-(deftype mbox () 'sb-concurrency:mailbox)
+;;; SBCL's mailbox wraps its CAS queue in a semaphore whose signal and
+;;; receive paths take a mutex. Use the queue directly. A sleeping receive
+;;; publishes its own one-word flag before rechecking the queue. A send
+;;; enqueues first, then marks and wakes each published flag. The OS compares
+;;; the word to zero when parking, so a wake racing that transition cannot
+;;; disappear. Separate flags avoid a wrapping mailbox-wide sequence number
+;;; and prevent one timed-out receive from consuming another's wakeup.
+;;;
+;;; SBCL's own futex ABI maps to futex on Linux and ulock on current macOS.
+;;; It is not an external library or a stable SBCL API. On builds that lack
+;;; it we retry the lock-free dequeue with a sleep; the send path still
+;;; takes no mailbox mutex.
 
-(declaim (inline make-mbox mbox-p mbox-send mbox-recv mbox-try-recv
-                 mbox-drain mbox-count mbox-empty-p)
+(sb-alien:define-alien-routine ("futex_wait" %mbox-futex-wait) sb-alien:int
+  (word sb-alien:system-area-pointer) (expected sb-alien:int)
+  (seconds sb-alien:long) (microseconds sb-alien:unsigned-long))
+(sb-alien:define-alien-routine ("futex_wake" %mbox-futex-wake) sb-alien:int
+  (word sb-alien:system-area-pointer) (count sb-alien:int))
+
+(defun native-mbox-wakeup-p ()
+  (and (sb-sys:find-foreign-symbol-address "futex_wait")
+       (sb-sys:find-foreign-symbol-address "futex_wake")
+       t))
+
+(deftype mbox-waiter () '(simple-array (unsigned-byte 32) (1)))
+
+(defstruct (mbox (:constructor %make-mbox (queue native-p)) (:copier nil))
+  (queue (sb-concurrency:make-queue) :type sb-concurrency:queue :read-only t)
+  (native-p nil :type boolean :read-only t)
+  ;; Immutable list snapshots are installed with CAS. A sender may still
+  ;; hold an old snapshot after a receiver removes its flag. These are
+  ;; ordinary GC-managed arrays and no address is used outside its pin.
+  (waiters nil :type list)
+  (count 0 :type sb-ext:word))
+
+(declaim (inline mbox-p mbox-try-recv mbox-count mbox-empty-p)
          (ftype (function (&key (:name string)) mbox) make-mbox)
-         (ftype (function (t) boolean) mbox-p)
          (ftype (function (mbox t) t) mbox-send)
          (ftype (function (mbox &key (:timeout (or null real))) (values t boolean)) mbox-recv)
          (ftype (function (mbox) (values t boolean)) mbox-try-recv)
          (ftype (function (mbox &optional (or null (integer 0))) list) mbox-drain)
-         (ftype (function (mbox) (integer 0)) mbox-count)
          (ftype (function (mbox) boolean) mbox-empty-p))
 
 (defun make-mbox (&key (name "csp-mbox"))
-  "Create a lock-free CSP mailbox named NAME."
-  (sb-concurrency:make-mailbox :name name))
+  "Create an unbounded FIFO CSP mailbox named NAME."
+  (%make-mbox (sb-concurrency:make-queue :name name) (native-mbox-wakeup-p)))
 
-(defun mbox-p (object)
-  "Return true when OBJECT is a CSP mailbox."
-  (sb-concurrency:mailboxp object))
+(defun add-mbox-waiter (mbox waiter)
+  (loop for old = (mbox-waiters mbox)
+        when (eq old (sb-ext:compare-and-swap (mbox-waiters mbox)
+                                               old (cons waiter old)))
+          do (return)))
+
+(defun remove-mbox-waiter (mbox waiter)
+  (loop for old = (mbox-waiters mbox)
+        when (eq old (sb-ext:compare-and-swap (mbox-waiters mbox)
+                                               old (remove waiter old :test #'eq :count 1)))
+          do (return)))
+
+(defun wake-mbox-waiter (waiter)
+  (declare (type mbox-waiter waiter))
+  (sb-sys:with-pinned-objects (waiter)
+    (setf (aref waiter 0) 1)
+    ;; Publish the mark before entering the kernel. Always wake even when
+    ;; another sender might already have marked this waiter but not woken it.
+    (sb-thread:barrier (:memory))
+    (%mbox-futex-wake (sb-sys:vector-sap waiter) 1)))
 
 (defun mbox-send (mbox message)
-  "Send MESSAGE to MBOX without blocking."
-  (sb-concurrency:send-message mbox message)
+  "Publish MESSAGE to MBOX without a mailbox mutex or waiting for a receiver."
+  (sb-sys:without-interrupts
+    ;; Count first so a dequeue never decrements an uncounted node. A
+    ;; concurrent count can include a producer still publishing its node.
+    (sb-ext:atomic-incf (mbox-count mbox))
+    (sb-concurrency:enqueue message (mbox-queue mbox))
+    (sb-thread:barrier (:memory))
+    (dolist (waiter (mbox-waiters mbox))
+      (wake-mbox-waiter waiter)))
   message)
-
-(defun mbox-recv (mbox &key timeout)
-  "Receive the oldest message from MBOX, waiting up to TIMEOUT seconds."
-  (sb-concurrency:receive-message mbox :timeout timeout))
 
 (defun mbox-try-recv (mbox)
   "Receive one message from MBOX without blocking; second value tells if found."
-  (sb-concurrency:receive-message-no-hang mbox))
+  (sb-sys:without-interrupts
+    (multiple-value-bind (message present-p) (sb-concurrency:dequeue (mbox-queue mbox))
+      (when present-p (sb-ext:atomic-decf (mbox-count mbox)))
+      (values message present-p))))
+
+(defun mbox-local-time-left (end)
+  (when end
+    (max 0 (/ (- end (get-internal-real-time)) internal-time-units-per-second))))
+
+(defun mbox-recv (mbox &key timeout)
+  "Receive the oldest message from MBOX, waiting up to TIMEOUT seconds."
+  (check-type timeout (or null (real 0)))
+  (let ((end (and timeout (+ (get-internal-real-time)
+                             (ceiling (* timeout internal-time-units-per-second))))))
+    (multiple-value-bind (message present-p) (mbox-try-recv mbox)
+      (when present-p (return-from mbox-recv (values message t))))
+    (when (and timeout (zerop timeout))
+      (return-from mbox-recv (values nil nil)))
+    (if (mbox-native-p mbox)
+        (let ((waiter (make-array 1 :element-type '(unsigned-byte 32) :initial-element 0)))
+          (sb-sys:without-interrupts
+            (add-mbox-waiter mbox waiter)
+            (unwind-protect
+                 (sb-sys:allow-with-interrupts
+                   (loop
+                     ;; Clear the latch *before* checking for available work:
+                     ;; a concurrent sender will either be observed in the
+                     ;; queue, or leave a set latch and wake this receive.
+                     (setf (aref waiter 0) 0)
+                     (sb-thread:barrier (:memory))
+                     (multiple-value-bind (message present-p) (mbox-try-recv mbox)
+                       (when present-p (return (values message t))))
+                     (let ((left (mbox-local-time-left end)))
+                       (when (eql left 0) (return (values nil nil)))
+                       (multiple-value-bind (seconds microseconds) (sb-impl::decode-timeout left)
+                         (sb-sys:with-pinned-objects (waiter)
+                           (sb-sys:with-interrupts
+                             (%mbox-futex-wait (sb-sys:vector-sap waiter) 0
+                                               (or seconds -1) (or microseconds 0))))))))
+              (remove-mbox-waiter mbox waiter))))
+        ;; Old or differently configured SBCL builds may not expose the OS
+        ;; wait ABI. Do not fall back to SBCL's mutex-backed mailbox.
+        (loop for delay = 1/1000 then (min 1/100 (* 2 delay))
+              do (let ((left (mbox-local-time-left end)))
+                   (when (eql left 0) (return (values nil nil)))
+                   (multiple-value-bind (seconds microseconds)
+                       (sb-impl::decode-timeout (if left (min left delay) delay))
+                     (sleep (+ seconds (/ microseconds 1000000)))))
+                 (multiple-value-bind (message present-p) (mbox-try-recv mbox)
+                   (when present-p (return (values message t))))))))
 
 (defun mbox-drain (mbox &optional count)
-  "Drain and return pending messages currently in MBOX (up to COUNT if given)."
-  (sb-concurrency:receive-pending-messages mbox count))
-
-(defun mbox-count (mbox)
-  "Return the approximate number of messages waiting in MBOX."
-  (sb-concurrency:mailbox-count mbox))
+  "Drain up to the number observed at entry, capped at COUNT if supplied."
+  (let ((available (mbox-count mbox)))
+    (let (messages)
+      (loop repeat (if count (min count available) available)
+            do (multiple-value-bind (message present-p) (mbox-try-recv mbox)
+                 (unless present-p (return))
+                 (push message messages)))
+      (nreverse messages))))
 
 (defun mbox-empty-p (mbox)
-  "Return true when MBOX holds no pending messages."
-  (sb-concurrency:mailbox-empty-p mbox))
+  "Return true when MBOX holds no published messages."
+  (sb-concurrency:queue-empty-p (mbox-queue mbox)))
 
 ;;;; Broadcast cancellation tokens
 
