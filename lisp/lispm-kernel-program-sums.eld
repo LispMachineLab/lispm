@@ -8,7 +8,7 @@
 ;; `lispm-kernel-program-batch-pin' writes it once the kernel-program
 ;; workflow has published that release.
 
-(:version "6608f7b2b9583348"
- :programs (("aarch64-apple-darwin" . "422159de9c020f5789ba5283bc84dd94944fd328c5a3a156d3a92443cc6794a9")
-            ("x86_64-apple-darwin" . "ed4107370e824228b4259d480a2a2fcc6b4a22dae0fc7029b713d1546fd63e29")
-            ("x86_64-unknown-linux-gnu" . "944fad02a6007d3fc220b444da8cb17b71fb1f7b6b49ca767d57993740ffde63")))
+(:version "9ad96344b1f366b5"
+ :programs (("aarch64-apple-darwin" . "c8c16ea8884e90b97e85ebd2ddd506e9e86562b923da55ab25165a087bc8f6d6")
+            ("x86_64-apple-darwin" . "e1ccced50c81356d3455f2d77ca9f34f9476f534be29ed5952babd557ea2391a")
+            ("x86_64-unknown-linux-gnu" . "0ddb1cf22cf095e0b3879514574107d3f58c0aa905b55e23bb07ed842dd950b1")))
