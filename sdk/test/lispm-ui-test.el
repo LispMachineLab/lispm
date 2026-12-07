@@ -92,6 +92,8 @@ every `lispm-ui-*' part."
             (should-not (and (string-prefix-p "lispm-" feature)
                              (not (string-prefix-p "lispm-ui" feature))
                              (not (string-prefix-p "lispm-kit" feature))
+                             (not (string-prefix-p "lispm-sdk" feature))
+                             (not (string-prefix-p "lispm-llm-provider" feature))
                              (not (string-prefix-p "lispm-finder" feature))
                              (not (string-prefix-p "lispm-prebuilt" feature))
                              (format "%s requires %s" (file-name-nondirectory file) feature))))))))
@@ -3221,12 +3223,16 @@ the next with savehist."
 (defun lispm-ui-test--messages ()
   "Return the messages LispM UI's code gives to translate; see
 `lispm-kit-i18n-messages'."
-  (lispm-kit-i18n-messages (lispm-ui-test--source-files)
-                           :tr '(lispm-ui-tr lispm-finder-tr)
-                           :tr-n '(lispm-ui-tr-n lispm-finder-tr-n)
-                           :tr-in '(lispm-ui-tr-in lispm-finder-tr-in)
-                           :tr-noop '(lispm-ui-tr-noop lispm-finder-tr-noop)
-                           :format-time '(lispm-ui-format-time lispm-finder-format-time)))
+  (let* ((finder-dir (expand-file-name "../builtin/finder" lispm-ui-test--directory))
+         (finder-files (when (file-directory-p finder-dir)
+                         (directory-files finder-dir t "\\.el\\'")))
+         (files (append (lispm-ui-test--source-files) finder-files)))
+    (lispm-kit-i18n-messages files
+                             :tr '(lispm-ui-tr lispm-finder-tr)
+                             :tr-n '(lispm-ui-tr-n lispm-finder-tr-n)
+                             :tr-in '(lispm-ui-tr-in lispm-finder-tr-in)
+                             :tr-noop '(lispm-ui-tr-noop lispm-finder-tr-noop)
+                             :format-time '(lispm-ui-format-time lispm-finder-format-time))))
 
 (ert-deftest lispm-ui-test-i18n-translates-every-message ()
   "Every language but English translates every message the code gives,

@@ -1,0 +1,23 @@
+#+TITLE: LispM OS Monorepo
+#+DESCRIPTION: Unified Emacs-native Lisp Machine OS: SDK, Runtime, Agent, Desktop, and Builtin Apps
+
+* Architecture
+
+#+begin_example
+lispm/
+├── sdk/        lispm-sdk (kit, ui, prebuilt, llm-provider) — pure Elisp, zero Desktop/Agent deps
+├── runtime/    kernel (SBCL), auth (ECL+libsodium), gl (Rust), security
+├── agent/      lispm-agent (agent runtime, sessions, tools, MCP, skills)
+├── desktop/    lispm-desktop (Platinum window manager, Control Panels, App Store)
+└── builtin/    finder, stickies
+#+end_example
+
+External standalone apps (such as =lispm-writtingwell=, =lispm-mail=, =lispm-browser=, =lispm-comfyui=) live in their own repositories and depend on =lispm-sdk=.
+
+* Verification
+
+#+begin_src sh
+make compile-sdk test-sdk         # isolated SDK verification (emacs -Q, no runtime/agent/desktop)
+make compile-builtin test-builtin # builtin apps (finder, stickies)
+make check                        # run core compile and test suites
+#+end_src

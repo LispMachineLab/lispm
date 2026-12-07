@@ -55,8 +55,10 @@ else LispM UI's language, else the computer's."
                            lispm-finder-languages))
   :group 'lispm-finder)
 
-(defconst lispm-finder-i18n-directory (expand-file-name "i18n" lispm-finder-directory)
-  "The directory of the catalogs, one per language: i18n/ of LispM Finder.")
+(defconst lispm-finder-i18n-directory
+  (let ((local (expand-file-name "i18n" lispm-finder-directory)))
+    (if (file-directory-p local) local lispm-ui-i18n-directory))
+  "The directory of the catalogs, one per language: i18n/ of LispM Finder or SDK.")
 
 (defvar lispm-finder-language-functions (list #'lispm-ui-current-language)
   "Functions saying the language of the program LispM Finder is shown by,

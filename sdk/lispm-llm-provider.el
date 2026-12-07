@@ -25,10 +25,9 @@
 
 ;; Shared LLM provider resolution, async completion transport, and
 ;; configuration form for LispM applications.  Works in ordinary Emacs
-;; without `lispm-desktop' or `lispm-agent', while seamlessly reusing
-;; `lispm-agent' (`lispm-backends', `lispm-backend', `lispm-model',
-;; `lispm-api') and `lispm-auth' (`lispm-secret-get-functions') when
-;; present.
+;; standalone without a desktop shell or agent runtime, while seamlessly
+;; reusing `lispm-backends', `lispm-backend', `lispm-model', `lispm-api',
+;; and `lispm-secret-get-functions' when present.
 
 ;;; Code:
 

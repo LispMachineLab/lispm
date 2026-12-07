@@ -62,7 +62,10 @@
   "The directory LispM Finder is loaded from.")
 
 (defconst lispm-finder-icon-directory
-  (expand-file-name "icons/" lispm-finder-directory)
+  (let ((local (expand-file-name "icons/" lispm-finder-directory)))
+    (if (file-directory-p local)
+        local
+      (expand-file-name "icons/" lispm-ui-directory)))
   "Directory of LispM Finder's SVG icons.")
 
 (defun lispm-finder-icon-file (name)
