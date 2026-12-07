@@ -40,6 +40,9 @@
 
 (setq frame-title-format nil
       icon-title-format nil
+      inhibit-startup-screen t
+      inhibit-startup-echo-area-message user-login-name
+      initial-scratch-message nil
       package-archives
       '(("gnu" . "https://elpa.gnu.org/packages/")
         ("nongnu" . "https://elpa.nongnu.org/nongnu/")
@@ -80,11 +83,33 @@
   (add-to-list 'initial-frame-alist frame-setting))
 
 
+(defvar lispm-desktop-early--startup-hidden nil
+  "Non-nil when `lispm-desktop-early' hid the initial frame during startup.
+Kept distinct from `--lispm-hidden' so standalone hidden sessions are
+never revealed unintentionally.")
+
+(defun lispm-desktop-early-reveal-frame ()
+  "Reveal the initial graphical frame once the desktop surface is ready."
+  (when lispm-desktop-early--startup-hidden
+    (setq lispm-desktop-early--startup-hidden nil)
+    (let ((frame (selected-frame)))
+      (when (and (frame-live-p frame) (display-graphic-p frame))
+        (make-frame-visible frame)
+        (select-frame-set-input-focus frame)))))
+
 ;; Started for an application opened on its own, LispM keeps its desktop
 ;; out of sight, see lispm-desktop-standalone.el: the first frame, the
-;; desktop's, is made unseen.
-(when (and (eq initial-window-system 'ns) (member "--lispm-hidden" command-line-args))
+;; desktop's, is made unseen.  On a normal graphical start, keep the
+;; initial frame hidden while init.el loads so Emacs never flashes
+;; *scratch* before `lispm-desktop-activate' paints the desktop, then
+;; reveal it at the end of `window-setup-hook'.
+(cond
+ ((and (eq initial-window-system 'ns) (member "--lispm-hidden" command-line-args))
   (add-to-list 'initial-frame-alist '(visibility . nil)))
+ ((and initial-window-system (not noninteractive))
+  (setq lispm-desktop-early--startup-hidden t)
+  (add-to-list 'initial-frame-alist '(visibility . nil))
+  (add-hook 'window-setup-hook #'lispm-desktop-early-reveal-frame 98)))
 
 (provide 'lispm-desktop-early)
 ;;; lispm-desktop-early.el ends here

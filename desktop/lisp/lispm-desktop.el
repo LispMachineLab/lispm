@@ -335,6 +335,8 @@ boxes.  A download that fails, as offline, is only reported."
     (lispm-desktop--remove-package-assistant-advice)
     (if prepared
         (unless (lispm-desktop-auth-started-hidden-p)
+          (when (fboundp 'lispm-desktop-early-reveal-frame)
+            (lispm-desktop-early-reveal-frame))
           (lispm-desktop-auth-setup))
       (when (lispm-desktop-auth-started-hidden-p)
         (lispm-desktop-auth-ensure))))
@@ -400,6 +402,8 @@ are set up as there; then the first frame becomes the terminal, see
              (timerp lispm-desktop-update--timer))
     (cancel-timer lispm-desktop-update--timer)
     (setq lispm-desktop-update--timer nil))
+  (when (fboundp 'lispm-desktop-early-reveal-frame)
+    (lispm-desktop-early-reveal-frame))
   (dolist (fn '(lispm-desktop-activate
                 lispm-desktop--show-startup-view
                 lispm-desktop-start-as--open-terminal
