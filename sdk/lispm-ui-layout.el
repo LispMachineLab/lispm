@@ -464,16 +464,18 @@ Look-styled toolbar image via `lispm-ui-draw-toolbar'."
   (main-window nil)
   (left-window nil)
   (right-window nil)
+  (top-window nil)
   (bottom-window nil)
   (left-width 28 :type integer)
   (right-width 40 :type integer)
+  (top-height 12 :type integer)
   (bottom-height 12 :type integer)
   (min-main-width 40 :type integer)
   (panes nil :type list))
 
 (cl-defun lispm-ui-split-create (&key frame main-window (left-width 28)
-                                      (right-width 40) (bottom-height 12)
-                                      (min-main-width 40))
+                                      (right-width 40) (top-height 12)
+                                      (bottom-height 12) (min-main-width 40))
   "Create a multi-pane `lispm-ui-split' controller around MAIN-WINDOW on FRAME."
   (let ((win (or main-window (selected-window))))
     (lispm-ui-split--create
@@ -481,14 +483,16 @@ Look-styled toolbar image via `lispm-ui-draw-toolbar'."
      :main-window win
      :left-width left-width
      :right-width right-width
+     :top-height top-height
      :bottom-height bottom-height
      :min-main-width min-main-width)))
 
 (defun lispm-ui-split-pane-window (split side)
-  "Return live window assigned to SIDE (`left', `right', `bottom') in SPLIT."
+  "Return live window assigned to SIDE (`left', `right', `top', `bottom') in SPLIT."
   (let ((win (pcase side
                ('left (lispm-ui-split-left-window split))
                ('right (lispm-ui-split-right-window split))
+               ('top (lispm-ui-split-top-window split))
                ('bottom (lispm-ui-split-bottom-window split))
                ('main (lispm-ui-split-main-window split)))))
     (and (window-live-p win) win)))
@@ -498,6 +502,7 @@ Look-styled toolbar image via `lispm-ui-draw-toolbar'."
   (pcase side
     ('left (setf (lispm-ui-split-left-window split) win))
     ('right (setf (lispm-ui-split-right-window split) win))
+    ('top (setf (lispm-ui-split-top-window split) win))
     ('bottom (setf (lispm-ui-split-bottom-window split) win))))
 
 (defun lispm-ui-split-pane-visible-p (split side)
@@ -509,33 +514,40 @@ Look-styled toolbar image via `lispm-ui-draw-toolbar'."
   (pcase side
     ('left (lispm-ui-split-left-width split))
     ('right (lispm-ui-split-right-width split))
+    ('top (lispm-ui-split-top-height split))
     ('bottom (lispm-ui-split-bottom-height split))))
 
 (defun lispm-ui-split-open (split side buffer &optional size)
-  "Open or update SIDE (`left', `right', `bottom') pane showing BUFFER in SPLIT."
+  "Open or update SIDE (`left', `right', `top', `bottom') pane showing BUFFER."
   (when (and (lispm-ui-split-p split) (buffer-live-p buffer))
     (let* ((anchor (if (window-live-p (lispm-ui-split-main-window split))
                        (lispm-ui-split-main-window split)
                      (selected-window)))
+           (vertical-p (memq side '(top bottom)))
            (req (or size
                     (plist-get (alist-get side (lispm-ui-split-panes split)) :size)
                     (lispm-ui-split--default-size split side)))
            (existing (lispm-ui-split-pane-window split side))
-           (max-w (if (memq side '(left right))
-                      (- (window-total-width anchor)
-                         (lispm-ui-split-min-main-width split))
-                    most-positive-fixnum))
-           (eff-req (if (eq side 'bottom) (max 3 req) (min (max 8 req) (max 0 max-w))))
+           (max-w (if vertical-p
+                      most-positive-fixnum
+                    (- (window-total-width anchor)
+                       (lispm-ui-split-min-main-width split))))
+           (eff-req (if vertical-p (max 3 req) (min (max 8 req) (max 0 max-w))))
            (win (or existing
-                    (when (or (eq side 'bottom) (>= max-w 8))
+                    (when (or vertical-p (>= max-w 8))
                       (condition-case nil
                           (pcase side
                             ('left (split-window anchor (- eff-req) 'left))
                             ('right (split-window anchor (- eff-req) 'right))
+                            ('top (split-window anchor (- eff-req) 'above))
                             ('bottom (split-window anchor (- eff-req) 'below)))
                         (error
                          (ignore-errors
-                           (split-window anchor nil (if (eq side 'bottom) 'below side)))))))))
+                           (split-window anchor nil
+                                         (pcase side
+                                           ('top 'above)
+                                           ('bottom 'below)
+                                           (_ side))))))))))
       (when (window-live-p win)
         (set-window-parameter win 'lispm-ui-split split)
         (set-window-parameter win 'lispm-ui-split-side side)
@@ -576,12 +588,13 @@ Look-styled toolbar image via `lispm-ui-draw-toolbar'."
     (pcase side
       ('left (setf (lispm-ui-split-left-width split) size))
       ('right (setf (lispm-ui-split-right-width split) size))
+      ('top (setf (lispm-ui-split-top-height split) size))
       ('bottom (setf (lispm-ui-split-bottom-height split) size)))
     (when-let* ((entry (alist-get side (lispm-ui-split-panes split))))
       (plist-put entry :size size))
     (when-let* ((win (lispm-ui-split-pane-window split side)))
       (ignore-errors
-        (if (eq side 'bottom)
+        (if (memq side '(top bottom))
             (window-resize win (- size (window-total-height win)) nil)
           (window-resize win (- size (window-total-width win)) t))))
     size))
@@ -589,7 +602,7 @@ Look-styled toolbar image via `lispm-ui-draw-toolbar'."
 (defun lispm-ui-split-dispose (split)
   "Close all side windows managed by SPLIT safely."
   (when (lispm-ui-split-p split)
-    (dolist (side '(left right bottom))
+    (dolist (side '(left right top bottom))
       (when-let* ((win (lispm-ui-split-pane-window split side)))
         (lispm-ui-split--set-pane-window split side nil)
         (when (> (length (window-list (window-frame win) 'nomini)) 1)

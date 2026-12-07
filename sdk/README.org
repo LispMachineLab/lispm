@@ -13,6 +13,7 @@ the same wherever it is shown, on LispM's desktop or in plain Emacs.  In code, t
 | =lispm-ui-base.el=    | where it is; whether a frame is a text terminal, where controls are drawn in text; lengths in pixels, counted in cells there |
 | =lispm-ui-frp.el=     | functional reactive signals, derived behaviors, transactional batches, effects, and event streams                        |
 | =lispm-ui-spotlight.el= | reactive multi-actor buffer spotlights, sweep-line interval composition, and fading overlays                           |
+| =lispm-ui-annotate.el=  | semantic inline text span annotations and diagnostics styled from design tokens                                        |
 | =lispm-ui-stage.el=   | reactive adaptive multi-pane stage layout and click-to-zoom window reconciliation                                        |
 | =lispm-ui-scene-layout.el= | persistent spatial layout allocation, pod packing, orthogonal routing, and validated state I/O                    |
 | =lispm-ui-scene-sprites.el= | pixel portraits, room interiors, avatar caching, and SVG sprite primitives                                      |

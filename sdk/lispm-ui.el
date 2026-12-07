@@ -38,6 +38,8 @@
 ;;   lispm-ui-spotlight.el
 ;;                      reactive multi-actor buffer spotlights, interval
 ;;                      composition, and fading overlays
+;;   lispm-ui-annotate.el
+;;                      semantic inline text span annotations & diagnostics
 ;;   lispm-ui-stage.el  reactive adaptive multi-pane stage layout and
 ;;                      click-to-zoom window reconciliation
 ;;   lispm-ui-scene-layout.el
@@ -164,6 +166,7 @@
 (require 'lispm-ui-form-ext)
 (require 'lispm-ui-form)
 (require 'lispm-ui-spotlight)
+(require 'lispm-ui-annotate)
 (require 'lispm-ui-stage)
 (require 'lispm-ui-scene-layout)
 (require 'lispm-ui-scene-sprites)
