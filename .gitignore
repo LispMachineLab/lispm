@@ -1,6 +1,6 @@
 *.elc
 /test/*.elc
 __pycache__/
-/.deps/
+.deps/
 /.lispm-ui/
 /.lispm-auth/
