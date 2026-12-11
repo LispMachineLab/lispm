@@ -306,6 +306,18 @@ STATE is `running', `starting', `failed', or `stopped'."
   (run-hooks 'lispm-mcp-change-hook)
   (message "%s" (lispm-tr "LispM: MCP server %s failed to start: %s" server why)))
 
+(defun lispm-mcp--cleanup-stderr-buffer (server)
+  "Kill any lingering jsonrpc stderr buffer and process left for SERVER.
+`jsonrpc-process-connection' names its stderr buffer \" *SERVER stderr*\"
+via `rename-buffer' without UNIQUE, so a leftover buffer from a previous
+connection causes the next `mcp-connect-server' call to fail."
+  (when-let* ((buf (get-buffer (format " *%s stderr*" server))))
+    (when-let* ((proc (get-buffer-process buf)))
+      (set-process-query-on-exit-flag proc nil)
+      (delete-process proc))
+    (let ((kill-buffer-query-functions nil))
+      (kill-buffer buf))))
+
 (defun lispm-mcp--connect (server config)
   "Start SERVER as CONFIG describes, and take its tools when it lists them.
 A server started over stdio runs in the sandbox, at its :sandbox
@@ -327,6 +339,7 @@ level or at `lispm-sandbox-level'."
                                                (plist-get config :sandbox)
                                                (format "the MCP server %s" server))))
                  (command (and run (lispm-sandbox-run-command run))))
+            (lispm-mcp--cleanup-stderr-buffer server)
             (apply #'mcp-connect-server server
                    :initial-callback
                    (lambda (_connection)
@@ -379,7 +392,8 @@ changed its tools, or what those functions go by changed."
       (remhash name lispm-mcp--starting)
       (remhash name lispm-mcp--failed)
       (when (gethash name mcp-server-connections)
-        (mcp-stop-server name))))
+        (mcp-stop-server name))
+      (lispm-mcp--cleanup-stderr-buffer name)))
   (run-hooks 'lispm-mcp-change-hook))
 
 (defun lispm-mcp-status ()
