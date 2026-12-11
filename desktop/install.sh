@@ -22,9 +22,8 @@
 #
 #   1. installs Apple's command line tools, when they are missing (git,
 #      and the compiler Emacs turns its packages into machine code with);
-#   2. checks out the latest release of lispm-desktop, lispm-agent,
-#      lispm-browser and lispm-ui side by side in ~/.lispm, or
-#      updates them to it;
+#   2. checks out the latest release of lispm (the unified monorepo) and
+#      lispm-browser side by side in ~/.lispm, or updates them to it;
 #   3. downloads GNU Emacs, as built, signed and notarized by
 #      https://github.com/jimeh/emacs-builds, checks it, and makes
 #      LispM.app of it in /Applications (else ~/Applications);
@@ -157,7 +156,7 @@ check_mac() {
 
 check_linux() {
   { command -v dpkg && command -v apt-get; } >/dev/null 2>&1 ||
-    fail "on GNU/Linux this installer is for Debian and Ubuntu; elsewhere, see https://github.com/LispMachineLab/lispm-desktop#installation"
+    fail "on GNU/Linux this installer is for Debian and Ubuntu; elsewhere, see https://github.com/LispMachineLab/lispm#installation"
   ARCH=$(dpkg --print-architecture)
   case $ARCH in
     amd64 | arm64) ;;
@@ -168,7 +167,7 @@ check_linux() {
     debian12 | debian13 | ubuntu22.04 | ubuntu24.04) ;;
     # Elsewhere, an Emacs built here with linux/build-emacs.sh.
     *) [ -n "${LISPM_EMACS_DEB:-}" ] ||
-      fail "LispM's Emacs is built for Debian 12 and 13 and Ubuntu 22.04 and 24.04, not for $SYSTEM; see https://github.com/LispMachineLab/lispm-desktop#on-gnulinux" ;;
+      fail "LispM's Emacs is built for Debian 12 and 13 and Ubuntu 22.04 and 24.04, not for $SYSTEM; see https://github.com/LispMachineLab/lispm#on-gnulinux" ;;
   esac
   case ${LISPM_EMACS:-31} in
     31) ;;
@@ -230,7 +229,10 @@ settle_places() {
   LISPM_HOME=${LISPM_HOME:-$HOME/.lispm}
   mkdir -p "$LISPM_HOME"
   LISPM_HOME=$(cd "$LISPM_HOME" && pwd)
-  DESKTOP=$LISPM_HOME/lispm-desktop
+  SYS_DIR=$LISPM_HOME/sys
+  USER_DIR=$LISPM_HOME/user
+  LISPM_REPO=$SYS_DIR/lispm
+  DESKTOP=$LISPM_REPO/desktop
   if [ -n "${LISPM_APP_DIR:-}" ]; then
     APP_DIR=$LISPM_APP_DIR
   elif [ -w /Applications ]; then
@@ -246,18 +248,20 @@ settle_places() {
   else
     EMACS_PROGRAM=$APP/Contents/MacOS/Emacs
   fi
-  # The launcher finds the checkout through the home directory of whoever
+  # The launcher finds the user profile through the home directory of whoever
   # opens LispM, when it is in the installer's: it expands the "~/".
   # shellcheck disable=SC2088
-  case $DESKTOP in
-    "$HOME"/*) INIT_DIRECTORY="~/${DESKTOP#"$HOME"/}" ;;
-    *) INIT_DIRECTORY=$DESKTOP ;;
+  case $USER_DIR in
+    "$HOME"/*) INIT_DIRECTORY="~/${USER_DIR#"$HOME"/}" ;;
+    *) INIT_DIRECTORY=$USER_DIR ;;
   esac
 }
 
 lispm_running() {
   if [ "$OS" = linux ]; then
-    pgrep -f -- "--init-directory=$DESKTOP" >/dev/null 2>&1
+    pgrep -f -- "--init-directory=$USER_DIR" >/dev/null 2>&1 ||
+      pgrep -f -- "--init-directory=$DESKTOP" >/dev/null 2>&1 ||
+      pgrep -f -- "--init-directory=$LISPM_HOME/lispm-desktop" >/dev/null 2>&1
   else
     pgrep -f "$APP/Contents/MacOS/Emacs" >/dev/null 2>&1
   fi
@@ -336,12 +340,131 @@ fetch_branch() {
   git -C "$2" fetch -q ${before:+"--shallow-exclude=$before"}
 }
 
-# Check out the latest release of the repository NAME in LISPM_HOME, on
+# Return 0 when NAME is an ELPA package directory absorbed into the unified
+# LispM monorepo (sdk, runtime, builtin, agent, desktop).  External Store apps
+# such as lispm-browser, lispm-mail, lispm-remote, lispm-office, lispm-comfyui,
+# lispm-1password, and lispm-antigravity are NOT absorbed and must be kept.
+is_absorbed_elpa_package() {
+  case $1 in
+    lispm | lispm-[0-9]* | \
+    lispm-ui | lispm-ui-[0-9]* | \
+    lispm-kit | lispm-kit-[0-9]* | \
+    lispm-prebuilt | lispm-prebuilt-[0-9]* | \
+    lispm-auth | lispm-auth-[0-9]* | \
+    lispm-kernel | lispm-kernel-[0-9]* | \
+    lispm-security | lispm-security-[0-9]* | \
+    lispm-finder | lispm-finder-[0-9]* | \
+    lispm-stickies | lispm-stickies-[0-9]* | \
+    lispm-desktop | lispm-desktop-[0-9]*)
+      return 0
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# Copy user state from a legacy ~/.lispm/lispm-desktop checkout into USER_DIR
+# once, leaving the legacy directory intact as a read-only backup.  Never
+# deletes anything from the legacy directory and never overwrites existing
+# files in USER_DIR.
+migrate_legacy_user_dir() {
+  case ${LISPM_HOME:-}:${USER_DIR:-} in
+    /*:/*) ;;
+    *) fail "refusing migration with non-absolute paths: LISPM_HOME=${LISPM_HOME:-} USER_DIR=${USER_DIR:-}" ;;
+  esac
+  legacy=$LISPM_HOME/lispm-desktop
+  marker=$USER_DIR/.migrated-from-lispm-desktop
+  [ -d "$legacy" ] || return 0
+  [ ! -e "$marker" ] || return 0
+  if [ -e "$USER_DIR/custom.el" ] || [ -d "$USER_DIR/elpa" ] || [ -d "$USER_DIR/lispm" ]; then
+    return 0
+  fi
+  say "Migrating user data from $legacy to $USER_DIR"
+  mkdir -p "$USER_DIR"
+  tracked_file=
+  if [ -e "$legacy/.git" ] && command -v git >/dev/null 2>&1; then
+    tracked_file=$(mktemp "${TMPDIR:-/tmp}/lispm-tracked.XXXXXX")
+    git -C "$legacy" ls-tree --name-only HEAD >"$tracked_file" 2>/dev/null || : >"$tracked_file"
+  fi
+  # Iterate over both regular and hidden top-level entries safely.
+  for entry in "$legacy"/* "$legacy"/.[!.]* "$legacy"/..?*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    name=$(basename "$entry")
+    case $name in
+      .git | .DS_Store | .cache | init.el | early-init.el) continue ;;
+    esac
+    if [ -n "$tracked_file" ] && [ -s "$tracked_file" ]; then
+      if grep -Fxq -- "$name" "$tracked_file"; then
+        continue
+      fi
+    else
+      case $name in
+        custom.el | personal.el | elpa | lispm | lispm-auth | lispm-auth-service | \
+        lispm-store | lispm-mail | lispm-remote | lispm-browser-extensions | \
+        lispm-browser-history.eld | lispm-desktop | lispm-desktop-components | \
+        lispm-desktop-display | lispm-desktop-surface | lispm-update.eld | \
+        places | places.eld | recentf | bookmarks | auto-save-list | transient | \
+        eln-cache | url | tramp) ;;
+        *) continue ;;
+      esac
+    fi
+    if [ "$name" = elpa ] && [ -d "$entry" ] && [ ! -L "$entry" ]; then
+      mkdir -p "$USER_DIR/elpa"
+      for pkg in "$entry"/* "$entry"/.[!.]* "$entry"/..?*; do
+        [ -e "$pkg" ] || [ -L "$pkg" ] || continue
+        pkg_name=$(basename "$pkg")
+        if is_absorbed_elpa_package "$pkg_name"; then
+          continue
+        fi
+        dest=$USER_DIR/elpa/$pkg_name
+        [ -e "$dest" ] || [ -L "$dest" ] || cp -Rp "$pkg" "$dest"
+      done
+    else
+      dest=$USER_DIR/$name
+      [ -e "$dest" ] || [ -L "$dest" ] || cp -Rp "$entry" "$dest"
+    fi
+  done
+  [ -z "$tracked_file" ] || rm -f "$tracked_file"
+  printf 'Migrated from %s on %s\n' "$legacy" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >"$marker"
+  note "Your previous directory was left intact at $legacy as a backup."
+}
+
+# Write a thin Emacs startup shim in USER_DIR pointing to sys/lispm/desktop.
+# Never overwrites a file the user edited by hand (without our managed marker).
+write_user_shim() {
+  shim_file=$1
+  shim_target=$2
+  shim_title=$3
+  managed_marker=';; Managed by LispM install.sh'
+  if [ -e "$shim_file" ] && ! grep -Fq -- "$managed_marker" "$shim_file" 2>/dev/null; then
+    return 0
+  fi
+  tmp_shim=$(mktemp "$USER_DIR/.shim.XXXXXX")
+  cat >"$tmp_shim" <<EOF
+;;; $(basename "$shim_file") --- $shim_title -*- lexical-binding: t; -*-
+$managed_marker — put your own configuration in personal.el.
+(load (expand-file-name "$shim_target"
+                        (file-name-directory (or load-file-name buffer-file-name)))
+      nil 'nomessage)
+EOF
+  mv "$tmp_shim" "$shim_file"
+}
+
+prepare_user_dir() {
+  mkdir -p "$SYS_DIR" "$USER_DIR"
+  migrate_legacy_user_dir
+  write_user_shim "$USER_DIR/early-init.el" "../sys/lispm/desktop/early-init.el" "LispM user profile early-init"
+  write_user_shim "$USER_DIR/init.el" "../sys/lispm/desktop/init.el" "LispM user profile init"
+}
+
+# Check out the latest release of the repository NAME in SYS_DIR, on
 # main, or move the checkout there on to it, unless it holds the release
 # or newer commits already, is on no branch, or has changes of its own.
 # Before the first release, main is checked out, and followed.
 fetch_project() {
-  dir=$LISPM_HOME/$1
+  mkdir -p "$SYS_DIR"
+  dir=$SYS_DIR/$1
   release=$(latest_release "$1")
   if [ -d "$dir/.git" ]; then
     if ! git -C "$dir" rev-parse -q --verify '@{upstream}' >/dev/null 2>&1; then
@@ -394,26 +517,26 @@ fetch_project() {
 prepare_desktop_update() {
   DESKTOP_FROM=
   DESKTOP_CANDIDATE=
-  if [ ! -e "$DESKTOP/.git" ]; then
-    fetch_project lispm-desktop
+  if [ ! -e "$LISPM_REPO/.git" ]; then
+    fetch_project lispm
     return
   fi
-  if ! git -C "$DESKTOP" rev-parse -q --verify '@{upstream}' >/dev/null 2>&1; then
+  if ! git -C "$LISPM_REPO" rev-parse -q --verify '@{upstream}' >/dev/null 2>&1; then
     return
   fi
-  desktop_release=$(latest_release lispm-desktop)
-  fetch_branch lispm-desktop "$DESKTOP" ||
-    fail "could not fetch Desktop; its installed checkout was left as it is"
+  desktop_release=$(latest_release lispm)
+  fetch_branch lispm "$LISPM_REPO" ||
+    fail "could not fetch LispM; its installed checkout was left as it is"
   desktop_target=${desktop_release:-'@{upstream}'}
-  if git -C "$DESKTOP" merge-base --is-ancestor "$desktop_target" HEAD; then
+  if git -C "$LISPM_REPO" merge-base --is-ancestor "$desktop_target" HEAD; then
     return
   fi
-  DESKTOP_FROM=$(git -C "$DESKTOP" rev-parse HEAD)
-  DESKTOP_CANDIDATE=$(git -C "$DESKTOP" rev-parse "$desktop_target^{commit}")
-  git -C "$DESKTOP" merge-base --is-ancestor HEAD "$DESKTOP_CANDIDATE" ||
-    fail "Desktop has commits of its own; its checkout was kept at $DESKTOP_FROM"
-  [ -z "$(git -C "$DESKTOP" status --porcelain --untracked-files=no)" ] ||
-    fail "Desktop has local changes in $DESKTOP; its checkout was kept at $DESKTOP_FROM"
+  DESKTOP_FROM=$(git -C "$LISPM_REPO" rev-parse HEAD)
+  DESKTOP_CANDIDATE=$(git -C "$LISPM_REPO" rev-parse "$desktop_target^{commit}")
+  git -C "$LISPM_REPO" merge-base --is-ancestor HEAD "$DESKTOP_CANDIDATE" ||
+    fail "LispM has commits of its own; its checkout was kept at $DESKTOP_FROM"
+  [ -z "$(git -C "$LISPM_REPO" status --porcelain --untracked-files=no)" ] ||
+    fail "LispM has local changes in $LISPM_REPO; its checkout was kept at $DESKTOP_FROM"
 }
 
 # Check the candidate with the same profile packages startup activates.  Those
@@ -433,27 +556,31 @@ check_desktop_update() (
     trap 'rm -rf "$helper_directory"' 0
     trap 'exit 130' INT TERM
     for helper in lispm-desktop-update-safety lispm-desktop-store-installer; do
-      git -C "$DESKTOP" show "$DESKTOP_CANDIDATE:lisp/$helper.el" >"$helper_directory/$helper.el" ||
+      git -C "$LISPM_REPO" show "$DESKTOP_CANDIDATE:desktop/lisp/$helper.el" >"$helper_directory/$helper.el" ||
         fail "Desktop's candidate lacks its update safety helper; the installed checkout was left as it is"
     done
   fi
-  LISPM_UPDATE_DIRECTORY=$DESKTOP LISPM_UPDATE_REVISION=$DESKTOP_CANDIDATE \
+  LISPM_UPDATE_DIRECTORY=$DESKTOP LISPM_USER_DIRECTORY=$USER_DIR \
+    LISPM_UPDATE_REVISION=$DESKTOP_CANDIDATE \
     LISPM_UPDATE_FORMER=$DESKTOP_FROM \
     "$EMACS_PROGRAM" -Q --batch \
-    --eval '(setq user-emacs-directory (file-name-as-directory (getenv "LISPM_UPDATE_DIRECTORY"))
+    --eval '(setq user-emacs-directory (file-name-as-directory (getenv "LISPM_USER_DIRECTORY"))
                   package-user-dir (expand-file-name "elpa" user-emacs-directory)
                   package-directory-list nil
                   native-comp-jit-compilation nil)' \
     -L "$helper_directory" \
     -l "$helper_directory/lispm-desktop-store-installer.el" \
     -l "$helper_directory/lispm-desktop-update-safety.el" \
-    --eval '(progn
+    --eval '(let ((desktop-dir (file-name-as-directory (getenv "LISPM_UPDATE_DIRECTORY"))))
               (lispm-desktop-store-checkout-preflight
-               user-emacs-directory (getenv "LISPM_UPDATE_REVISION")
+               desktop-dir (getenv "LISPM_UPDATE_REVISION")
                (getenv "LISPM_UPDATE_FORMER"))
               (package-initialize)
               (lispm-desktop-update-check-dependencies
-               user-emacs-directory (getenv "LISPM_UPDATE_REVISION")))'
+               desktop-dir (getenv "LISPM_UPDATE_REVISION")
+               (list (list :directory (lispm-desktop-store--git
+                                       desktop-dir "rev-parse" "--show-toplevel")
+                           :to (getenv "LISPM_UPDATE_REVISION")))))'
 )
 
 # Advance Desktop only after its effective dependencies satisfy the candidate.
@@ -465,11 +592,11 @@ finish_desktop_update() {
   if ! check_desktop_update; then
     fail "Desktop was kept at $DESKTOP_FROM; resolve the dependency or checkout problem above, then retry"
   fi
-  [ "$(git -C "$DESKTOP" rev-parse HEAD)" = "$DESKTOP_FROM" ] ||
+  [ "$(git -C "$LISPM_REPO" rev-parse HEAD)" = "$DESKTOP_FROM" ] ||
     fail "Desktop changed while its dependencies were checked; its checkout was left as it is"
-  [ -z "$(git -C "$DESKTOP" status --porcelain --untracked-files=no)" ] ||
+  [ -z "$(git -C "$LISPM_REPO" status --porcelain --untracked-files=no)" ] ||
     fail "Desktop gained local changes while its dependencies were checked; its checkout was left as it is"
-  git -C "$DESKTOP" merge -q --ff-only --no-autostash --no-overwrite-ignore "$DESKTOP_CANDIDATE" ||
+  git -C "$LISPM_REPO" merge -q --ff-only --no-autostash --no-overwrite-ignore "$DESKTOP_CANDIDATE" ||
     fail "Desktop could not advance safely; its checkout was left as it is"
 }
 
@@ -477,7 +604,7 @@ fetch_projects() {
   say "Fetching LispM into $LISPM_HOME"
   prepare_desktop_update
   pids=
-  for project in lispm-ui lispm-agent lispm-browser; do
+  for project in lispm-browser; do
     fetch_project "$project" &
     pids="$pids $!"
   done
@@ -669,7 +796,7 @@ install_packages() {
   : >"$log"
   if ! {
     status=0
-    "$EMACS_PROGRAM" --batch --init-directory="$DESKTOP" \
+    "$EMACS_PROGRAM" --batch --init-directory="$USER_DIR" \
       -l "$DESKTOP/early-init.el" --eval '(when package-enable-at-startup (package-activate-all))' \
       -L "$DESKTOP/lisp" -l lispm-desktop-deps -f lispm-desktop-deps-batch-progress \
       --eval '(setq user-init-file (expand-file-name "init.el" user-emacs-directory))' \
@@ -688,7 +815,7 @@ install_packages() {
 recompile_packages() {
   if [ -n "$EMACS_BEFORE" ] && [ "$EMACS_BEFORE" != "$EMACS" ]; then
     note "Compiling LispM's packages again for Emacs $EMACS"
-    "$EMACS_PROGRAM" --batch --init-directory="$DESKTOP" \
+    "$EMACS_PROGRAM" --batch --init-directory="$USER_DIR" \
       -l "$DESKTOP/early-init.el" --eval '(when package-enable-at-startup (package-activate-all))' \
       -L "$DESKTOP/lisp" -l lispm-desktop-deps \
       --eval '(lispm-desktop-deps-recompile-all-parallel)' >"$LISPM_HOME/compile.log" 2>&1
@@ -700,7 +827,7 @@ recompile_packages() {
 # this Mac by lispm-desktop's workflow and kept only when its SHA-256 is
 # the one the release pins, as LispM does itself.  Nobody has to build it.
 build_modules() {
-  webext=$LISPM_HOME/lispm-browser/native/lispm-browser-webext
+  webext=$SYS_DIR/lispm-browser/native/lispm-browser-webext
   version=$(sw_vers -productVersion)
   if [ -d "$webext" ] && command -v swift >/dev/null 2>&1 &&
     [ "$(printf '15.4\n%s\n' "$version" | sort -t. -k1,1n -k2,2n | head -n 1)" = 15.4 ]; then
@@ -776,7 +903,7 @@ make_launcher() {
   cat >"$LAUNCHER" <<EOF
 #!/bin/sh
 # LispM: GNU Emacs, as install.sh installed it, on LispM Desktop.
-exec "$LINUX_EMACS" --init-directory="$DESKTOP" "\$@"
+exec "$LINUX_EMACS" --init-directory="$USER_DIR" "\$@"
 EOF
   chmod 755 "$LAUNCHER"
   cp "$DESKTOP/linux/lispm.png" "$data/icons/hicolor/512x512/apps/lispm.png"
@@ -858,6 +985,7 @@ install_linux() {
   refuse_running
   begin_work
   install_linux_emacs
+  prepare_user_dir
   fetch_projects
   EMACS_BEFORE=
   install_packages
@@ -881,6 +1009,7 @@ install() {
   settle_places
   refuse_running
   choose_emacs
+  prepare_user_dir
   fetch_projects
   begin_work
   fetch_emacs

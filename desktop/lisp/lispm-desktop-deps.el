@@ -85,35 +85,62 @@ while LispM Kit, which translates them, is being installed."
 `lispm-desktop-directory' says once the desktop's core is loaded.")
 
 (defconst lispm-desktop-deps
-  '((lispm-ui :url "https://github.com/LispMachineLab/lispm-ui" :checkout "lispm-ui"
-              ;; Its palette, drawing, icons, alerts, menus, fields, scene, sheet, Kit, Finder, and Prebuilt.
-              :needs "lispm-finder" :version "0.14.5")
-    (lispm :url "https://github.com/LispMachineLab/lispm-agent" :checkout "lispm-agent"
-           :lisp-dir "lisp"
+  '((lispm-ui :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-ui"
+              :monorepo-dir "sdk" :lisp-dir "sdk"
+              ;; Its palette, drawing, icons, alerts, menus, fields, scene, sheet, Kit, and Prebuilt.
+              :version "0.14.5")
+    (lispm-finder :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-finder"
+                  :monorepo-dir "builtin/finder" :lisp-dir "builtin/finder"
+                  :version "0.2.0")
+    (lispm :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-agent"
+           :monorepo-dir "agent/lisp" :lisp-dir "agent/lisp"
            ;; Agent owns project views, built-in spatial Office renderer, and contextual code-region actions.
            :needs "lispm-agents-work" :version "0.27.0")
     (lispm-browser :url "https://github.com/LispMachineLab/lispm-browser" :checkout "lispm-browser"
                    :lisp-dir "lisp" :version "0.4.3")
-    (lispm-kernel :url "https://github.com/LispMachineLab/lispm-kernel" :checkout "lispm-kernel"
-                  :lisp-dir "lisp")
-    (lispm-auth :url "https://github.com/LispMachineLab/lispm-auth" :checkout "lispm-auth"))
+    (lispm-kernel :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-kernel"
+                  :monorepo-dir "runtime/kernel/lisp" :lisp-dir "runtime/kernel/lisp")
+    (lispm-auth :url "https://github.com/LispMachineLab/lispm" :checkout "lispm-auth"
+                :monorepo-dir "runtime/auth" :lisp-dir "runtime/auth"))
   "The LispM projects the desktop runs: (FEATURE :url URL :checkout NAME
-:lisp-dir DIRECTORY :needs LIBRARY :version VERSION).  FEATURE is the
-project's main file, in DIRECTORY of its repository at URL, or at its
-top without one; NAME is the directory of a checkout of it beside the
-desktop's; LIBRARY, when given, a library of it the desktop needs, and
-VERSION the version at least its main file says, which older releases
-lack.")
+:monorepo-dir SUBDIR :lisp-dir DIRECTORY :needs LIBRARY :version VERSION).
+FEATURE is the project's main file, in SUBDIR of the unified LispM monorepo,
+in DIRECTORY of its repository at URL, or at its top without one; NAME is the
+directory of a legacy or sibling checkout beside the desktop's or monorepo's;
+LIBRARY, when given, a library of it the desktop needs, and VERSION the
+version at least its main file says, which older releases lack.")
+
+(defun lispm-desktop-deps--checkout-candidates (spec directory)
+  "Return candidate source directories for SPEC relative to Desktop DIRECTORY."
+  (let* ((checkout (plist-get spec :checkout))
+         (monorepo (plist-get spec :monorepo-dir))
+         (lisp (plist-get spec :lisp-dir))
+         (base (file-name-as-directory directory))
+         (candidates nil))
+    (when monorepo
+      (push (expand-file-name (concat "../" monorepo) base) candidates))
+    (when checkout
+      (when lisp
+        (push (expand-file-name (concat "../" checkout "/" lisp) base) candidates)
+        (push (expand-file-name (concat "../../" checkout "/" lisp) base) candidates))
+      ;; Legacy standalone repos placed agent/kernel sources under lisp/.
+      (when (and monorepo (string-suffix-p "/lisp" monorepo))
+        (push (expand-file-name (concat "../" checkout "/lisp") base) candidates))
+      (push (expand-file-name (concat "../" checkout) base) candidates)
+      (push (expand-file-name (concat "../../" checkout) base) candidates))
+    (nreverse (delete-dups candidates))))
 
 (defun lispm-desktop-deps--checkout (name)
-  "Return where the sources of the checkout NAME beside the desktop's are,
-its :lisp-dir in `lispm-desktop-deps', or nil when there is none."
-  (let* ((spec (cdr (seq-find (lambda (entry) (equal (plist-get (cdr entry) :checkout) name))
-                              lispm-desktop-deps)))
-         (lisp (plist-get spec :lisp-dir))
-         (directory (expand-file-name (concat "../" name (and lisp (concat "/" lisp)))
-                                      lispm-desktop-deps--directory)))
-    (and (file-directory-p directory) directory)))
+  "Return where the sources of the checkout NAME are, checking the monorepo
+layer first, then a sibling checkout beside desktop or the monorepo root."
+  (when-let* ((entry (seq-find (lambda (entry) (equal (plist-get (cdr entry) :checkout) name))
+                               lispm-desktop-deps))
+              (feature (car entry))
+              (file (concat (symbol-name feature) ".el")))
+    (or (seq-find (lambda (dir) (file-readable-p (expand-file-name file dir)))
+                  (lispm-desktop-deps--checkout-candidates (cdr entry) lispm-desktop-deps--directory))
+        (seq-find #'file-directory-p
+                  (lispm-desktop-deps--checkout-candidates (cdr entry) lispm-desktop-deps--directory)))))
 
 (defun lispm-desktop-deps--requirements (file)
   "Return the packages FILE, a package's main file, requires and lacks.
@@ -971,11 +998,38 @@ anything else is an error saying what to update."
           (when (file-directory-p stage) (delete-directory stage t))))
       (add-to-list 'load-path directory)))))
 
+(defun lispm-desktop-deps--monorepo-dir (feature)
+  "Return the unified monorepo source directory for FEATURE, or nil."
+  (when-let* ((spec (alist-get feature lispm-desktop-deps))
+              (monorepo (plist-get spec :monorepo-dir))
+              (file (concat (symbol-name feature) ".el"))
+              (dir (expand-file-name (concat "../" monorepo) lispm-desktop-deps--directory))
+              ((file-readable-p (expand-file-name file dir))))
+    dir))
+
+(defun lispm-desktop-deps--clean-elpa-p (file)
+  "Return non-nil when FILE lives under `package-user-dir' without tracked edits."
+  (and file
+       (boundp 'package-user-dir)
+       package-user-dir
+       (file-in-directory-p file package-user-dir)
+       (let ((status (lispm-desktop-deps--git (file-name-directory file)
+                                              "status" "--porcelain" "--untracked-files=no")))
+         (or (null status) (string-empty-p status)))))
+
 (defun lispm-desktop-deps-ensure-auth ()
   "Install the pinned Auth client unless a user-managed copy takes precedence."
   (let* ((main (locate-library "lispm-auth.el" t))
+         (monorepo (lispm-desktop-deps--monorepo-dir 'lispm-auth))
          (checkout (lispm-desktop-deps--checkout "lispm-auth")))
     (cond
+     ((and monorepo
+           (or (not main)
+               (and (lispm-desktop-deps--clean-elpa-p main)
+                    (version-list-< (or (lispm-desktop-deps--version main) '(0))
+                                    (version-to-list lispm-desktop-deps-auth-version)))))
+      ;; Inside the unified monorepo, prefer runtime/auth over a stale ELPA copy.
+      (add-to-list 'load-path monorepo))
      ((and main (file-in-directory-p main package-user-dir)
            (equal (lispm-desktop-deps--git (file-name-directory main) "rev-parse" "HEAD")
                   "7f56c31de638c084aaba409a1f3630324180cd9b")
@@ -1007,6 +1061,14 @@ its :version, is brought up to date, see `lispm-desktop-deps--catch-up'."
                (`(,url ,checkout ,lisp) (list (plist-get spec :url) (plist-get spec :checkout)
                                               (plist-get spec :lisp-dir)))
                (file (concat (symbol-name feature) ".el")))
+    (when-let* ((monorepo (lispm-desktop-deps--monorepo-dir feature))
+                (existing (locate-library file t))
+                ((lispm-desktop-deps--clean-elpa-p existing))
+                ((lispm-desktop-deps--behind existing spec)))
+      ;; Inside the unified monorepo, let the monorepo layer supersede an
+      ;; outdated, unmodified legacy ELPA package instead of attempting a
+      ;; broken package-vc update across the old directory layout.
+      (add-to-list 'load-path monorepo))
     (unless (locate-library file t)
       (if-let* ((directory (lispm-desktop-deps--checkout checkout)))
           (add-to-list 'load-path directory)

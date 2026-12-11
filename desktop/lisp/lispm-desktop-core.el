@@ -61,6 +61,22 @@
   "The desktop's directory, a checkout of lispm-desktop: the parent of its
 lisp/ directory.")
 
+(defun lispm-desktop-home-directory (&optional desktop-directory)
+  "Return the LispM root directory (e.g. ~/.lispm) owning DESKTOP-DIRECTORY.
+Handles three layouts:
+  ~/.lispm/sys/lispm/desktop/  -> ~/.lispm
+  ~/.lispm/lispm/desktop/      -> ~/.lispm
+  ~/.lispm/lispm-desktop/      -> ~/.lispm"
+  (let* ((dir (directory-file-name
+               (expand-file-name (or desktop-directory lispm-desktop-directory))))
+         (parent (directory-file-name (file-name-directory dir))))
+    (if (file-directory-p (expand-file-name "sdk" parent))
+        (let ((grandparent (directory-file-name (file-name-directory parent))))
+          (if (string= (file-name-nondirectory grandparent) "sys")
+              (directory-file-name (file-name-directory grandparent))
+            grandparent))
+      parent)))
+
 (defconst lispm-desktop-skill-directory (expand-file-name "skills/" lispm-desktop-directory)
   "The desktop's own skills, LispM Agent's manuals of the desktop, its
 Control Panels and its App Store, see lispm-desktop-lispm.el.")

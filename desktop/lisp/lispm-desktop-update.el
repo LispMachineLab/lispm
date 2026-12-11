@@ -858,7 +858,7 @@ Only an application install.sh made carries LispMEmacsBuild."
 (defun lispm-desktop-update--installer-command (app reopen)
   "Return the shell command running install.sh once this Emacs has quit,
 to make APP again, opening it after when REOPEN."
-  (let ((home (directory-file-name (file-name-directory (directory-file-name lispm-desktop-directory)))))
+  (let ((home (lispm-desktop-home-directory)))
     (format (concat "while kill -0 %d 2>/dev/null; do sleep 0.5; done; "
                     "LISPM_HOME=%s LISPM_APP_DIR=%s LISPM_OPEN=%d /bin/sh %s >%s 2>&1")
             (emacs-pid)

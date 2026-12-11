@@ -97,10 +97,11 @@
 (require 'lispm-desktop-deps)
 (unwind-protect
     (progn
-      ;; LispM UI (including Kit, Finder, and Prebuilt), which draws the
-      ;; forms and asks what LispM and its applications ask; LispM's agent
-      ;; requires it too.
+      ;; LispM UI (including Kit and Prebuilt), which draws the forms and asks
+      ;; what LispM and its applications ask; LispM's agent requires it too.
       (lispm-desktop-deps-ensure 'lispm-ui)
+      ;; Built-in Finder lives under builtin/finder in the unified monorepo.
+      (lispm-desktop-deps-ensure 'lispm-finder)
       ;; The browser is lispm-browser, which the desktop's browser files require.
       (lispm-desktop-deps-ensure 'lispm-browser)
       ;; Auth is installed before LispM Agent, which actively depends on it,

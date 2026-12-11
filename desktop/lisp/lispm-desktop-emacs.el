@@ -129,7 +129,7 @@ on, as 2026-10-21, or nil."
 
 (defun lispm-desktop-emacs--home ()
   "Return the directory LispM's checkouts are in, ~/.lispm by default."
-  (directory-file-name (file-name-directory (directory-file-name lispm-desktop-directory))))
+  (lispm-desktop-home-directory))
 
 (defun lispm-desktop-emacs--staged-app ()
   "Return where install.sh stages LispM.app."
