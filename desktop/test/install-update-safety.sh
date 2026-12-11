@@ -68,8 +68,9 @@ fixture_repository() {
   git -C "$1" init -q -b main
 }
 
-# Write the only constrained dependency in this fixture, its version in source.
+# Write a constrained dependency in this fixture, its version in source.
 fixture_ui() {
+  mkdir -p "$1"
   cat >"$1/lispm-ui.el" <<EOF
 ;;; lispm-ui.el --- Test UI -*- lexical-binding: t; -*-
 ;; Version: $2
@@ -80,14 +81,33 @@ fixture_ui() {
 EOF
 }
 
+fixture_agent() {
+  mkdir -p "$1"
+  cat >"$1/lispm.el" <<EOF
+;;; lispm.el --- Test Agent -*- lexical-binding: t; -*-
+;; Version: $2
+;; Package-Requires: ((emacs "30.1"))
+;;; Code:
+(provide 'lispm)
+;;; lispm.el ends here
+EOF
+  cat >"$1/lispm-agents-work.el" <<'EOF'
+;;; lispm-agents-work.el --- Test Agent Work -*- lexical-binding: t; -*-
+(provide 'lispm-agents-work)
+;;; lispm-agents-work.el ends here
+EOF
+}
+
 # The candidate deliberately has a top-level error before its literal manifest.
 # A correct preflight reads data; it never evaluates the incoming dependency file.
 fixture_manifest() {
-  cat >"$1/lisp/lispm-desktop-deps.el" <<EOF
+  cat >"$1/desktop/lisp/lispm-desktop-deps.el" <<EOF
 ;;; lispm-desktop-deps.el --- Test manifest -*- lexical-binding: t; -*-
 (error "The candidate manifest must never be evaluated")
 (defconst lispm-desktop-deps
-  '((lispm-ui :checkout "lispm-ui" :version "$2")))
+  '((lispm-ui :checkout "lispm-ui" :monorepo-dir "sdk" :lisp-dir "sdk" :version "$2")
+    (lispm :checkout "lispm-agent" :monorepo-dir "agent/lisp" :lisp-dir "agent/lisp"
+           :needs "lispm-agents-work" :version "$2")))
 EOF
 }
 
@@ -100,45 +120,47 @@ fixture_ui "$ui_origin" 0.7.0
 fixture_commit "$ui_origin" new
 git -C "$ui_origin" tag v0.7.0
 
-desktop_origin=$test_root/remotes/lispm-desktop.git
-fixture_repository "$desktop_origin"
-mkdir -p "$desktop_origin/lisp"
-printf 'elpa/\n' >"$desktop_origin/.gitignore"
-printf 'original\n' >"$desktop_origin/desktop.txt"
-fixture_manifest "$desktop_origin" 0.6.0
-fixture_commit "$desktop_origin" old
-git -C "$desktop_origin" tag v0.1.0
-desktop_old=$(git -C "$desktop_origin" rev-parse HEAD)
-fixture_manifest "$desktop_origin" 0.7.0
+lispm_origin=$test_root/remotes/lispm.git
+fixture_repository "$lispm_origin"
+mkdir -p "$lispm_origin/desktop/lisp"
+printf 'desktop/elpa/\n' >"$lispm_origin/.gitignore"
+printf 'original\n' >"$lispm_origin/desktop/desktop.txt"
+fixture_ui "$lispm_origin/sdk" 0.6.0
+fixture_agent "$lispm_origin/agent/lisp" 0.6.0
+fixture_manifest "$lispm_origin" 0.6.0
+fixture_commit "$lispm_origin" old
+git -C "$lispm_origin" tag v0.1.0
+desktop_old=$(git -C "$lispm_origin" rev-parse HEAD)
+fixture_ui "$lispm_origin/sdk" 0.7.0
+fixture_agent "$lispm_origin/agent/lisp" 0.7.0
+fixture_manifest "$lispm_origin" 0.7.0
 cp "$source_root/lisp/lispm-desktop-update-safety.el" \
-   "$source_root/lisp/lispm-desktop-store-installer.el" "$desktop_origin/lisp/"
-printf 'new release\n' >"$desktop_origin/new-file.txt"
-fixture_commit "$desktop_origin" new
-git -C "$desktop_origin" tag v0.2.0
-desktop_new=$(git -C "$desktop_origin" rev-parse HEAD)
+   "$source_root/lisp/lispm-desktop-store-installer.el" "$lispm_origin/desktop/lisp/"
+printf 'new release\n' >"$lispm_origin/desktop/new-file.txt"
+fixture_commit "$lispm_origin" new
+git -C "$lispm_origin" tag v0.2.0
+desktop_new=$(git -C "$lispm_origin" rev-parse HEAD)
 
-# The remaining siblings participate in the real production fetch loop.
-for project in lispm-agent lispm-browser; do
+# The external sibling participates in the real production fetch loop.
+for project in lispm-browser; do
   fixture_repository "$test_root/remotes/$project.git"
   printf 'fixture\n' >"$test_root/remotes/$project.git/source.txt"
   fixture_commit "$test_root/remotes/$project.git" initial
   git -C "$test_root/remotes/$project.git" tag v0.1.0
 done
 
-# Prepare an installed old Desktop following main and an old UI sibling.
+# Prepare an installed old monorepo following main under sys/lispm.
 fixture_profile() {
   fixture_home=$test_root/$1
-  mkdir -p "$fixture_home"
-  git clone -q "$desktop_origin" "$fixture_home/lispm-desktop"
-  git -C "$fixture_home/lispm-desktop" checkout -q -B main v0.1.0
-  git clone -q "$ui_origin" "$fixture_home/lispm-ui"
-  git -C "$fixture_home/lispm-ui" checkout -q -B main v0.6.0
+  mkdir -p "$fixture_home/sys" "$fixture_home/user"
+  git clone -q "$lispm_origin" "$fixture_home/sys/lispm"
+  git -C "$fixture_home/sys/lispm" checkout -q -B main v0.1.0
 }
 
 # Install a package descriptor/autoload file so real package-initialize selects
-# this profile package before a sibling checkout, as the reported failure did.
+# this profile package before the monorepo layer, as the reported failure did.
 fixture_active_ui() {
-  active_ui=$fixture_home/lispm-desktop/elpa/lispm-ui
+  active_ui=$fixture_home/user/elpa/lispm-ui
   mkdir -p "$(dirname "$active_ui")"
   git clone -q "$ui_origin" "$active_ui"
   git -C "$active_ui" checkout -q --detach "v$1"
@@ -159,17 +181,21 @@ EOF
 fixture_update() (
   . "$test_root/functions.sh"
   LISPM_HOME=$fixture_home
-  DESKTOP=$LISPM_HOME/lispm-desktop
+  SYS_DIR=$LISPM_HOME/sys
+  USER_DIR=$LISPM_HOME/user
+  LISPM_REPO=$SYS_DIR/lispm
+  DESKTOP=$LISPM_REPO/desktop
   REPOSITORIES=$test_root/remotes
   EMACS_PROGRAM=$test_emacs
+  prepare_user_dir
   fetch_projects
 )
 
 # Fail with a case-specific assertion while preserving the captured explanation.
 assert_head() {
-  [ "$(git -C "$fixture_home/lispm-desktop" rev-parse HEAD)" = "$1" ] || {
+  [ "$(git -C "$fixture_home/sys/lispm" rev-parse HEAD)" = "$1" ] || {
     cat "$fixture_home/run.log" >&2
-    printf 'Unexpected Desktop HEAD in %s\n' "$fixture_home" >&2
+    printf 'Unexpected LispM HEAD in %s\n' "$fixture_home" >&2
     exit 1
   }
 }
@@ -189,8 +215,7 @@ assert_head "$desktop_old"
 cmp "$active_ui/lispm-ui.el" "$fixture_home/source-before.el"
 [ "$(cat "$active_ui/lispm-ui-field.el")" = 'untracked preview' ]
 grep -q 'needs version 0.7.0' "$fixture_home/run.log"
-[ "$(git -C "$fixture_home/lispm-ui" describe --tags --exact-match)" = v0.7.0 ]
-printf 'PASS dirty old active package blocks Desktop despite updated sibling\n'
+printf 'PASS dirty old active package blocks Desktop despite updated monorepo candidate\n'
 
 fixture_profile clean-old-active-ui
 fixture_active_ui 0.6.0
@@ -208,29 +233,35 @@ fixture_update >"$fixture_home/run.log" 2>&1 || { cat "$fixture_home/run.log" >&
 assert_head "$desktop_new"
 printf 'PASS compatible active package permits Desktop update\n'
 
-fixture_profile sibling-only
+fixture_profile monorepo-only
 fixture_update >"$fixture_home/run.log" 2>&1 || { cat "$fixture_home/run.log" >&2; exit 1; }
 assert_head "$desktop_new"
-printf 'PASS sibling update completes before Desktop gate and advancement\n'
+[ ! -e "$fixture_home/lispm-agent" ]
+[ ! -e "$fixture_home/lispm-desktop" ]
+[ -d "$fixture_home/sys/lispm/agent/lisp" ]
+[ -d "$fixture_home/sys/lispm-browser/.git" ]
+[ -f "$fixture_home/user/init.el" ]
+[ -f "$fixture_home/user/early-init.el" ]
+printf 'PASS monorepo update completes under sys/ and user/ without separate lispm-agent checkout\n'
 
 fixture_profile dirty-desktop
-printf 'local Desktop edit\n' >"$fixture_home/lispm-desktop/desktop.txt"
+printf 'local Desktop edit\n' >"$fixture_home/sys/lispm/desktop/desktop.txt"
 if fixture_update >"$fixture_home/run.log" 2>&1; then
   printf 'Dirty Desktop unexpectedly updated\n' >&2
   exit 1
 fi
 assert_head "$desktop_old"
-[ "$(cat "$fixture_home/lispm-desktop/desktop.txt")" = 'local Desktop edit' ]
+[ "$(cat "$fixture_home/sys/lispm/desktop/desktop.txt")" = 'local Desktop edit' ]
 printf 'PASS tracked Desktop changes remain untouched\n'
 
 fixture_profile untracked-desktop
-printf 'local new file\n' >"$fixture_home/lispm-desktop/new-file.txt"
+printf 'local new file\n' >"$fixture_home/sys/lispm/desktop/new-file.txt"
 if fixture_update >"$fixture_home/run.log" 2>&1; then
   printf 'Desktop update unexpectedly overwrote an untracked file\n' >&2
   exit 1
 fi
 assert_head "$desktop_old"
-[ "$(cat "$fixture_home/lispm-desktop/new-file.txt")" = 'local new file' ]
+[ "$(cat "$fixture_home/sys/lispm/desktop/new-file.txt")" = 'local new file' ]
 printf 'PASS untracked Desktop collision is rejected before advancement\n'
 
 # A genuinely new installation may fetch before an Emacs executable exists.
@@ -241,6 +272,8 @@ test_emacs=$test_root/no-emacs-yet
 fixture_update >"$fixture_home/run.log" 2>&1 || { cat "$fixture_home/run.log" >&2; exit 1; }
 test_emacs=$saved_emacs
 assert_head "$desktop_new"
+[ ! -e "$fixture_home/lispm-agent" ]
+[ ! -e "$fixture_home/lispm-desktop" ]
 printf 'PASS fresh install still fetches before its Emacs is installed\n'
 
 # Verify check_tools times out instead of looping forever when CLT is missing,
@@ -269,9 +302,10 @@ printf 'PASS check_tools enforces timeout when Command Line Tools never arrive\n
 # shellcheck disable=SC1091
 if (
   LISPM_HOME=$test_root/bad-clone
+  SYS_DIR=$LISPM_HOME/sys
   mkdir -p "$LISPM_HOME"
   LISPM_GITHUB_URL="file://$test_root/does-not-exist"
-  export LISPM_HOME LISPM_GITHUB_URL
+  export LISPM_HOME SYS_DIR LISPM_GITHUB_URL
   . "$test_root/functions.sh"
   fetch_project missing-repo
 ) >"$test_root/clone-err.log" 2>&1; then
@@ -280,3 +314,102 @@ if (
 fi
 grep -q 'could not clone missing-repo:' "$test_root/clone-err.log"
 printf 'PASS fetch_project surfaces git clone stderr and honors LISPM_GITHUB_URL\n'
+
+# Legacy ~/.lispm/lispm-desktop -> ~/.lispm/user migration safety & idempotency.
+legacy_home=$test_root/legacy-upgrade
+legacy_dir=$legacy_home/lispm-desktop
+fixture_repository "$legacy_dir"
+mkdir -p "$legacy_dir/lisp"
+printf ';;; tracked init\n' >"$legacy_dir/init.el"
+printf ';;; tracked early\n' >"$legacy_dir/early-init.el"
+printf ';;; tracked lisp\n' >"$legacy_dir/lisp/lispm-desktop.el"
+fixture_commit "$legacy_dir" "legacy desktop"
+# Add realistic untracked user state, spaces, symlinks, and mixed ELPA packages.
+printf '(setq custom-test t)\n' >"$legacy_dir/custom.el"
+printf '(setq personal-test t)\n' >"$legacy_dir/personal.el"
+mkdir -p "$legacy_dir/lispm/sessions" "$legacy_dir/lispm-auth" "$legacy_dir/lispm-store"
+printf 'session history\n' >"$legacy_dir/lispm/sessions/my chat.org"
+printf 'encrypted vault\n' >"$legacy_dir/lispm-auth/vault.enc"
+printf 'places data\n' >"$legacy_dir/places"
+ln -s personal.el "$legacy_dir/personal-link.el"
+mkdir -p \
+  "$legacy_dir/elpa/lispm" \
+  "$legacy_dir/elpa/lispm-0.21.2" \
+  "$legacy_dir/elpa/lispm-ui" \
+  "$legacy_dir/elpa/lispm-auth" \
+  "$legacy_dir/elpa/lispm-kernel" \
+  "$legacy_dir/elpa/lispm-finder" \
+  "$legacy_dir/elpa/lispm-mail" \
+  "$legacy_dir/elpa/lispm-remote" \
+  "$legacy_dir/elpa/lispm-browser" \
+  "$legacy_dir/elpa/magit-20260101"
+printf 'old lispm\n' >"$legacy_dir/elpa/lispm/lispm.el"
+printf 'mail pkg\n' >"$legacy_dir/elpa/lispm-mail/lispm-mail.el"
+printf 'remote pkg\n' >"$legacy_dir/elpa/lispm-remote/lispm-remote.el"
+printf 'browser pkg\n' >"$legacy_dir/elpa/lispm-browser/lispm-browser.el"
+printf 'magit pkg\n' >"$legacy_dir/elpa/magit-20260101/magit.el"
+
+# shellcheck disable=SC1091,SC2034
+(
+  . "$test_root/functions.sh"
+  LISPM_HOME=$legacy_home
+  SYS_DIR=$LISPM_HOME/sys
+  USER_DIR=$LISPM_HOME/user
+  prepare_user_dir
+) >"$legacy_home/migrate.log" 2>&1
+
+# User files migrated; tracked repo files not copied; absorbed elpa skipped;
+# external elpa preserved; legacy directory untouched as backup.
+[ "$(cat "$legacy_home/user/custom.el")" = '(setq custom-test t)' ]
+[ "$(cat "$legacy_home/user/personal.el")" = '(setq personal-test t)' ]
+[ "$(cat "$legacy_home/user/lispm/sessions/my chat.org")" = 'session history' ]
+[ "$(cat "$legacy_home/user/lispm-auth/vault.enc")" = 'encrypted vault' ]
+[ "$(cat "$legacy_home/user/places")" = 'places data' ]
+[ -L "$legacy_home/user/personal-link.el" ]
+[ ! -e "$legacy_home/user/lisp" ]
+[ ! -e "$legacy_home/user/elpa/lispm" ]
+[ ! -e "$legacy_home/user/elpa/lispm-0.21.2" ]
+[ ! -e "$legacy_home/user/elpa/lispm-ui" ]
+[ ! -e "$legacy_home/user/elpa/lispm-auth" ]
+[ ! -e "$legacy_home/user/elpa/lispm-kernel" ]
+[ ! -e "$legacy_home/user/elpa/lispm-finder" ]
+[ -f "$legacy_home/user/elpa/lispm-mail/lispm-mail.el" ]
+[ -f "$legacy_home/user/elpa/lispm-remote/lispm-remote.el" ]
+[ -f "$legacy_home/user/elpa/lispm-browser/lispm-browser.el" ]
+[ -f "$legacy_home/user/elpa/magit-20260101/magit.el" ]
+[ -f "$legacy_home/user/.migrated-from-lispm-desktop" ]
+grep -Fq '../sys/lispm/desktop/init.el' "$legacy_home/user/init.el"
+grep -Fq '../sys/lispm/desktop/early-init.el' "$legacy_home/user/early-init.el"
+# Legacy directory must remain completely intact as backup.
+[ -f "$legacy_dir/custom.el" ]
+[ -f "$legacy_dir/elpa/lispm/lispm.el" ]
+printf 'PASS legacy lispm-desktop migrates cleanly to user/ with backup intact\n'
+
+# Idempotency & user-customized init.el protection on second run.
+printf '(setq custom-test '\''updated)\n' >"$legacy_home/user/custom.el"
+printf ';;; user hand-edited init\n' >"$legacy_home/user/init.el"
+# shellcheck disable=SC1091,SC2034
+(
+  . "$test_root/functions.sh"
+  LISPM_HOME=$legacy_home
+  SYS_DIR=$LISPM_HOME/sys
+  USER_DIR=$LISPM_HOME/user
+  prepare_user_dir
+) >"$legacy_home/migrate-2.log" 2>&1
+[ "$(cat "$legacy_home/user/custom.el")" = "(setq custom-test 'updated)" ]
+[ "$(cat "$legacy_home/user/init.el")" = ';;; user hand-edited init' ]
+printf 'PASS re-running prepare_user_dir is idempotent and preserves custom init.el\n'
+
+# Safety guard: refuse non-absolute paths in migrate_legacy_user_dir.
+# shellcheck disable=SC1091,SC2034
+if (
+  . "$test_root/functions.sh"
+  LISPM_HOME=relative/path
+  USER_DIR=relative/user
+  migrate_legacy_user_dir
+) >"$test_root/non-abs.log" 2>&1; then
+  printf 'migrate_legacy_user_dir unexpectedly accepted relative paths\n' >&2
+  exit 1
+fi
+grep -q 'refusing migration with non-absolute paths' "$test_root/non-abs.log"
+printf 'PASS migrate_legacy_user_dir refuses non-absolute paths\n'

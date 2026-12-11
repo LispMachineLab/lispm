@@ -25,7 +25,7 @@ Only the literal `lispm-desktop-deps' defconst is accepted.  An unreadable
 or computed declaration stops the update instead of silently skipping it."
   (with-temp-buffer
     (insert (lispm-desktop-store--git
-             directory "show" (concat revision ":lisp/lispm-desktop-deps.el")))
+             directory "show" (concat revision ":./lisp/lispm-desktop-deps.el")))
     (goto-char (point-min))
     (let (found)
       (condition-case nil
@@ -46,19 +46,37 @@ or computed declaration stops the update instead of silently skipping it."
 
 (defun lispm-desktop-update-safety--main (feature spec directory)
   "Find FEATURE's effective source using SPEC and Desktop DIRECTORY.
-Use the active load path first, then a sibling checkout, then an inactive
-installed package, matching Desktop startup's precedence.  Do not activate
-or install packages, and do not substitute a new sibling for an old package
-already on the load path."
+Use the active load path first, then a monorepo layer or sibling checkout,
+then an inactive installed package, matching Desktop startup's precedence.
+Do not activate or install packages, and do not substitute a new sibling
+for an old package already on the load path."
   (let* ((file (concat (symbol-name feature) ".el"))
+         (checkout (plist-get spec :checkout))
+         (monorepo (plist-get spec :monorepo-dir))
          (lisp (plist-get spec :lisp-dir))
-         (sibling (expand-file-name
-                   (concat "../" (plist-get spec :checkout) "/"
-                           (when lisp (concat lisp "/")) file)
-                   (file-name-as-directory directory)))
+         (base (file-name-as-directory directory))
+         (candidates
+          (delete-dups
+           (delq nil
+                 (list (when monorepo
+                         (expand-file-name (concat "../" monorepo "/" file) base))
+                       (when checkout
+                         (expand-file-name (concat "../" checkout "/"
+                                                   (when lisp (concat lisp "/")) file)
+                                           base))
+                       (when checkout
+                         (expand-file-name (concat "../../" checkout "/"
+                                                   (when lisp (concat lisp "/")) file)
+                                           base))
+                       (when (and checkout monorepo (string-suffix-p "/lisp" monorepo))
+                         (expand-file-name (concat "../" checkout "/lisp/" file) base))
+                       (when checkout
+                         (expand-file-name (concat "../" checkout "/" file) base))
+                       (when checkout
+                         (expand-file-name (concat "../../" checkout "/" file) base))))))
          (desc (cadr (assq feature package-alist))))
     (or (locate-library file t)
-        (and (file-readable-p sibling) sibling)
+        (seq-find #'file-readable-p candidates)
         (when desc
           (seq-find #'file-readable-p
                     (list (expand-file-name file (package-desc-dir desc))
@@ -71,7 +89,11 @@ Match repository roots, not path prefixes: Desktop's checkout can contain
 elpa repositories of its own, which a Desktop update does not change."
   (when-let* ((root (ignore-errors
                      (lispm-desktop-store--git (file-name-directory main)
-                                              "rev-parse" "--show-toplevel"))))
+                                              "rev-parse" "--show-toplevel")))
+              ((ignore-errors
+                 (lispm-desktop-store--git root "ls-files" "--error-unmatch" "--"
+                                           (file-truename main))
+                 t)))
     (seq-find
      (lambda (update)
        (and (plist-get update :to)

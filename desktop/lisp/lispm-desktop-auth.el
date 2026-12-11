@@ -261,9 +261,14 @@ application opened on its own, as a window on LispM's frame; the page
 LispM's own start asks the password on fills the window.  Return
 non-nil when LispM Auth is loaded."
   (when (or (require 'lispm-auth nil t)
-            (let ((directory (expand-file-name "../lispm-auth"
-                                               lispm-desktop-auth--directory)))
-              (when (file-exists-p (expand-file-name "lispm-auth.el" directory))
+            (let ((directory (seq-find
+                              (lambda (dir)
+                                (file-exists-p (expand-file-name "lispm-auth.el" dir)))
+                              (list (expand-file-name "../runtime/auth"
+                                                      lispm-desktop-auth--directory)
+                                    (expand-file-name "../lispm-auth"
+                                                      lispm-desktop-auth--directory)))))
+              (when directory
                 (add-to-list 'load-path directory)
                 (require 'lispm-auth nil t))))
     (setq lispm-auth-translate-function #'lispm-desktop-auth--tr)
