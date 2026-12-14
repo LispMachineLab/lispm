@@ -580,16 +580,18 @@ controls do."
                      (lispm-ui-form--show s e (if in pressed restored)))))
                (redisplay t))))))
     (when (and chosen (funcall same-buffer-p))
-      (with-selected-window window
-        (when widget-button-click-moves-point
-          (goto-char (or (and (overlayp overlay) (eq (overlay-buffer overlay) buffer)
-                              (overlay-start overlay))
-                         position)))
-        (let ((lispm-ui-in-gui-action t))
-          (widget-apply-action button event))
-        (when (and place (funcall same-buffer-p))
-          (with-current-buffer buffer
-            (lispm-ui-form--go-to place)))))))
+      (select-window window)
+      (when widget-button-click-moves-point
+        (goto-char (or (and (overlayp overlay) (eq (overlay-buffer overlay) buffer)
+                            (overlay-start overlay))
+                       position)))
+      (let ((lispm-ui-in-gui-action t))
+        (widget-apply-action button event))
+      (when (and place
+                 (eq (selected-window) window)
+                 (funcall same-buffer-p))
+        (with-current-buffer buffer
+          (lispm-ui-form--go-to place))))))
 
 (defun lispm-ui-form--mouse (event)
   "Do what the mouse EVENT does in a form, as in a dialog: on a field or a
