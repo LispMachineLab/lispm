@@ -257,15 +257,34 @@ It takes no focus and hooks run for new frames do not see it."
                (derived-mode-p 'special-mode))))))
 
 (defun lispm-desktop-platinum-scroll--max-start (window)
-  "Return the greatest `window-start' in WINDOW keeping the last line at bottom."
-  (with-selected-window window
+  "Return the greatest `window-start' in WINDOW keeping the last line at bottom.
+Measures visual pixel height via `window-text-pixel-size' without changing
+`selected-window', so buffers with `line-spacing' or tall SVG controls still
+scroll all the way to their final line."
+  (with-current-buffer (window-buffer window)
     (save-excursion
-      (goto-char (point-max))
-      (when (and (> (point) (point-min)) (bolp))
-        (forward-char -1))
-      (let ((height (max 1 (1- (window-body-height window)))))
-        (vertical-motion (- height))
-        (point)))))
+      (let* ((end (point-max))
+             (body-h (max 1 (window-body-height window t)))
+             (best nil))
+        (goto-char end)
+        (when (and (> (point) (point-min)) (bolp))
+          (forward-char -1))
+        (beginning-of-line)
+        (setq best (point))
+        (let ((done nil))
+          (while (and (not done) (> (point) (point-min)))
+            (let ((prev (save-excursion
+                          (forward-line -1)
+                          (point))))
+              (if (= prev (point))
+                  (setq done t)
+                (let ((h (cdr (window-text-pixel-size window prev end t nil (1+ body-h)))))
+                  (if (<= h body-h)
+                      (progn
+                        (goto-char prev)
+                        (setq best prev))
+                    (setq done t)))))))
+        best))))
 
 (defun lispm-desktop-platinum-scroll--clamp-window (window)
   "Clamp WINDOW's start so UI buffers never scroll past the last line."

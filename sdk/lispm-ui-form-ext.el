@@ -672,11 +672,25 @@ VALIDATE is called with `(VALUE PROPS)' -> error string or nil."
     (list clamped total slice)))
 
 (defun lispm-ui-form--scroll-list-state-for (key)
-  "Return the mutable state plist for `scroll-list' field KEY."
+  "Return the state plist for `scroll-list' field KEY."
   (or (alist-get key lispm-ui-form--scroll-list-state)
       (let ((st (list :query "" :offset 0)))
         (setf (alist-get key lispm-ui-form--scroll-list-state) st)
         st)))
+
+(defun lispm-ui-form--scroll-list-put (key prop value)
+  "Store PROP as VALUE in the state plist for `scroll-list' field KEY."
+  (let ((st (plist-put (lispm-ui-form--scroll-list-state-for key) prop value)))
+    (setf (alist-get key lispm-ui-form--scroll-list-state) st)
+    st))
+
+(defun lispm-ui-form--scroll-list-release-markers (key)
+  "Detach existing `:beg' and `:end' markers for `scroll-list' field KEY."
+  (let ((st (alist-get key lispm-ui-form--scroll-list-state)))
+    (dolist (prop '(:beg :end))
+      (let ((m (plist-get st prop)))
+        (when (markerp m)
+          (set-marker m nil))))))
 
 (defun lispm-ui-form--scroll-list-candidates (key props)
   "Return the candidate string list for `scroll-list' KEY using PROPS."
@@ -690,7 +704,7 @@ VALIDATE is called with `(VALUE PROPS)' -> error string or nil."
 (defun lispm-ui-form--scroll-list-scroll (key delta)
   "Scroll `scroll-list' field KEY by DELTA rows and refresh in place."
   (let ((st (lispm-ui-form--scroll-list-state-for key)))
-    (plist-put st :offset (+ (or (plist-get st :offset) 0) delta))
+    (lispm-ui-form--scroll-list-put key :offset (+ (or (plist-get st :offset) 0) delta))
     (lispm-ui-form--scroll-list-render-rows key)))
 
 (defun lispm-ui-form--scroll-list-toggle (key item)
@@ -743,7 +757,7 @@ VALIDATE is called with `(VALUE PROPS)' -> error string or nil."
              (slice (nth 2 win))
              (inhibit-read-only t)
              (inhibit-modification-hooks t))
-        (plist-put st :offset offset)
+        (lispm-ui-form--scroll-list-put key :offset offset)
         (save-excursion
           (delete-region beg end)
           (goto-char beg)
@@ -801,11 +815,11 @@ VALIDATE is called with `(VALUE PROPS)' -> error string or nil."
 (defun lispm-ui-form-set-candidates (key candidates)
   "Update CANDIDATES for `scroll-list' field KEY in the current form buffer."
   (when (derived-mode-p 'lispm-ui-form-mode)
-    (let ((st (lispm-ui-form--scroll-list-state-for key)))
-      (plist-put st :candidates (lispm-ui-form--scroll-list-normalize candidates nil))
-      (plist-put st :offset 0)
-      (if (and (markerp (plist-get st :beg))
-               (eq (marker-buffer (plist-get st :beg)) (current-buffer)))
+    (lispm-ui-form--scroll-list-put
+     key :candidates (lispm-ui-form--scroll-list-normalize candidates nil))
+    (lispm-ui-form--scroll-list-put key :offset 0)
+    (let ((beg (plist-get (lispm-ui-form--scroll-list-state-for key) :beg)))
+      (if (and (markerp beg) (eq (marker-buffer beg) (current-buffer)))
           (lispm-ui-form--scroll-list-render-rows key)
         (lispm-ui-form-redraw)))))
 
@@ -813,11 +827,15 @@ VALIDATE is called with `(VALUE PROPS)' -> error string or nil."
   :normalize #'lispm-ui-form--scroll-list-normalize
   :render
   (lambda (key _field props value label-fn row-fn)
+    (when (and (fboundp 'cursor-intangible-mode)
+               (not (bound-and-true-p cursor-intangible-mode)))
+      (cursor-intangible-mode 1))
     (let* ((st (lispm-ui-form--scroll-list-state-for key))
            (ro (or (plist-get props :disabled) (plist-get props :read-only)))
            (query (or (plist-get st :query) "")))
-      (plist-put st :row-fn row-fn)
-      (plist-put st :props props)
+      (lispm-ui-form--scroll-list-release-markers key)
+      (lispm-ui-form--scroll-list-put key :row-fn row-fn)
+      (lispm-ui-form--scroll-list-put key :props props)
       (lispm-ui-form--simple-field
        key label-fn row-fn value
        (lambda ()
@@ -826,16 +844,16 @@ VALIDATE is called with `(VALUE PROPS)' -> error string or nil."
                    :placeholder (or (plist-get props :placeholder) "Filter…")
                    :disabled ro
                    :on-change (lambda (text)
-                                (plist-put st :query (or text ""))
-                                (plist-put st :offset 0)
+                                (lispm-ui-form--scroll-list-put key :query (or text ""))
+                                (lispm-ui-form--scroll-list-put key :offset 0)
                                 (lispm-ui-form--scroll-list-render-rows key)))))
            (push h lispm-ui-form--ext-handles))))
       (let ((beg (point-marker))
             (end (point-marker)))
         (set-marker-insertion-type beg nil)
         (set-marker-insertion-type end t)
-        (plist-put st :beg beg)
-        (plist-put st :end end)
+        (lispm-ui-form--scroll-list-put key :beg beg)
+        (lispm-ui-form--scroll-list-put key :end end)
         (lispm-ui-form--scroll-list-render-rows key)))))
 
 (provide 'lispm-ui-form-ext)
