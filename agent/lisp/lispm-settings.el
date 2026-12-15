@@ -450,49 +450,52 @@ CLASS is one of `lispm-permission-classes', ACTION `auto', `ask' or
 
 (defconst lispm-permission-presets
   `((read-only
-     ,(lispm-tr-noop "Read Only" "permission preset")
-     ,(lispm-tr-noop "read files freely; ask before editing, running commands, or network access")
-     ((read . auto) (memory . auto) (comm . auto) (lisp . auto)
-      (write . ask) (shell . ask) (exec . ask) (mcp . ask) (web . ask))
-     nil
-     ("readonly" "ask"))
+     :name ,(lispm-tr-noop "Read Only" "permission preset")
+     :description ,(lispm-tr-noop "read files freely; ask before editing, running commands, or network access")
+     :policy ((read . auto) (memory . auto) (comm . auto) (lisp . auto)
+              (write . ask) (shell . ask) (exec . ask) (mcp . ask) (web . ask))
+     :auto-approve-all nil
+     :aliases ("readonly" "ask"))
     (auto
-     ,(lispm-tr-noop "Auto" "permission preset")
-     ,(lispm-tr-noop "allow edits and commands inside root; ask outside root and for always-ask tools")
-     ((read . auto) (memory . auto) (comm . auto) (lisp . auto)
-      (write . auto) (shell . auto) (exec . auto) (mcp . auto) (web . auto))
-     nil
-     ("default" "workspace-write"))
+     :name ,(lispm-tr-noop "Auto" "permission preset")
+     :description ,(lispm-tr-noop "allow edits and commands inside root; ask outside root and for always-ask tools")
+     :policy ((read . auto) (memory . auto) (comm . auto) (lisp . auto)
+              (write . auto) (shell . auto) (exec . auto) (mcp . auto) (web . auto))
+     :auto-approve-all nil
+     :aliases ("default" "workspace-write"))
     (full-access
-     ,(lispm-tr-noop "Full Access" "permission preset")
-     ,(lispm-tr-noop "allow all tool calls without asking, including outside root and always-ask tools")
-     ((read . auto) (memory . auto) (comm . auto) (lisp . auto)
-      (write . auto) (shell . auto) (exec . auto) (mcp . auto) (web . auto))
-     t
-     ("danger-full-access" "yolo" "full" "all")))
+     :name ,(lispm-tr-noop "Full Access" "permission preset")
+     :description ,(lispm-tr-noop "allow all tool calls without asking, including outside root and always-ask tools")
+     :policy ((read . auto) (memory . auto) (comm . auto) (lisp . auto)
+              (write . auto) (shell . auto) (exec . auto) (mcp . auto) (web . auto))
+     :auto-approve-all t
+     :aliases ("danger-full-access" "yolo" "full" "all")))
   "Permission presets offered by `/permissions' and `lispm-set-permission-preset'.
-Each entry is `(PRESET NAME DESCRIPTION POLICY AUTO-APPROVE-ALL ALIASES)'.")
+Each entry is `(PRESET . PLIST)' with keys `:name', `:description',
+`:policy', `:auto-approve-all', and `:aliases'.")
 
 (defun lispm-permission-preset-name (preset)
   "Return the localized display name for permission PRESET."
-  (if-let* ((entry (assq preset lispm-permission-presets)))
-      (lispm-tr (nth 1 entry))
+  (if-let* ((spec (cdr (assq preset lispm-permission-presets))))
+      (lispm-tr (plist-get spec :name))
     (if preset (symbol-name preset) (lispm-tr-in "permission preset" "Custom"))))
 
 (defun lispm-permission-preset-description (preset)
   "Return the localized description for permission PRESET."
-  (if-let* ((entry (assq preset lispm-permission-presets)))
-      (lispm-tr (nth 2 entry))
+  (if-let* ((spec (cdr (assq preset lispm-permission-presets))))
+      (lispm-tr (plist-get spec :description))
     ""))
 
 (defun lispm-permission-preset ()
   "Return the active preset symbol from `lispm-permission-presets', or nil."
   (car (seq-find
         (lambda (entry)
-          (and (eq (not (null lispm-auto-approve-all)) (nth 4 entry))
-               (seq-every-p (lambda (pair)
-                              (eq (lispm-default-permission (car pair)) (cdr pair)))
-                            (nth 3 entry))))
+          (let ((spec (cdr entry)))
+            (and (eq (not (null lispm-auto-approve-all))
+                     (not (null (plist-get spec :auto-approve-all))))
+                 (seq-every-p (lambda (pair)
+                                (eq (lispm-default-permission (car pair)) (cdr pair)))
+                              (plist-get spec :policy)))))
         lispm-permission-presets)))
 
 (defun lispm-permission-preset-named (name)
@@ -501,13 +504,14 @@ Each entry is `(PRESET NAME DESCRIPTION POLICY AUTO-APPROVE-ALL ALIASES)'.")
     (car (seq-find
           (lambda (entry)
             (let* ((preset (car entry))
-                   (label (nth 1 entry))
+                   (spec (cdr entry))
+                   (label (plist-get spec :name))
                    (english (if (consp label) (car label) label)))
               (member needle
                       (append (list (symbol-name preset)
                                     (downcase english)
                                     (downcase (lispm-permission-preset-name preset)))
-                              (nth 5 entry)))))
+                              (plist-get spec :aliases)))))
           lispm-permission-presets))))
 
 (defun lispm-read-permission-preset (&optional prompt)
@@ -518,14 +522,14 @@ Each entry is `(PRESET NAME DESCRIPTION POLICY AUTO-APPROVE-ALL ALIASES)'.")
                 (lambda (name)
                   (concat "  " (lispm-permission-preset-description
                                 (lispm-permission-preset-named name))))))
-         (current (and (lispm-permission-preset)
-                       (lispm-permission-preset-name (lispm-permission-preset))))
+         (active (lispm-permission-preset))
+         (default-name (lispm-permission-preset-name (or active 'auto)))
          (chosen (completing-read
                   (or prompt (lispm-tr "Permissions (now %s): "
-                                       (lispm-permission-preset-name (lispm-permission-preset))))
+                                       (lispm-permission-preset-name active)))
                   (mapcar (lambda (entry) (lispm-permission-preset-name (car entry)))
                           lispm-permission-presets)
-                  nil t nil nil current)))
+                  nil t nil nil default-name)))
     (lispm-permission-preset-named chosen)))
 
 ;;;###autoload
@@ -533,14 +537,14 @@ Each entry is `(PRESET NAME DESCRIPTION POLICY AUTO-APPROVE-ALL ALIASES)'.")
   "Apply permission PRESET from `lispm-permission-presets'.
 With optional SAVE (or prefix argument interactively), persist the change."
   (interactive (list (lispm-read-permission-preset) current-prefix-arg))
-  (let ((entry (assq preset lispm-permission-presets)))
-    (unless entry
+  (let ((spec (cdr (assq preset lispm-permission-presets))))
+    (unless spec
       (user-error "%s" (lispm-tr "No permission preset %s: it is one of %s"
                                  preset
                                  (mapconcat (lambda (e) (symbol-name (car e)))
                                             lispm-permission-presets ", "))))
-    (lispm-settings-set 'lispm-default-policy (copy-tree (nth 3 entry)) save)
-    (lispm-set-auto-approve-all (nth 4 entry) save)
+    (lispm-settings-set 'lispm-default-policy (copy-tree (plist-get spec :policy)) save)
+    (lispm-set-auto-approve-all (plist-get spec :auto-approve-all) save)
     (message "%s" (lispm-tr "Permissions: %s: %s"
                             (lispm-permission-preset-name preset)
                             (lispm-permission-preset-description preset)))

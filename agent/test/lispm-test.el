@@ -10399,6 +10399,18 @@ completes arguments, and governs outside-root write approval."
                        (lambda (&rest _) "Read Only")))
               (lispm-chat--command agent "/permissions")
               (should (eq (lispm-permission-preset) 'read-only)))
+            ;; Custom policy provides a non-nil default to `completing-read' and
+            ;; ignores an empty selection instead of signaling an error.
+            (lispm-set-default-permission 'web 'deny)
+            (should-not (lispm-permission-preset))
+            (let (seen-default)
+              (cl-letf (((symbol-function 'completing-read)
+                         (lambda (_prompt _coll &optional _pred _req _init _hist def)
+                           (setq seen-default def)
+                           "")))
+                (lispm-chat--command agent "/permissions")
+                (should (equal seen-default "Auto"))
+                (should-not (lispm-permission-preset))))
             (with-temp-buffer
               (setq-local lispm-chat-input-start (point-min))
               (insert "/permissions ")

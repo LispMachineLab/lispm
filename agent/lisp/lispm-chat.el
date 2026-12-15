@@ -645,7 +645,8 @@ ARGUMENT edit edits the rules of the level Custom instead."
   "Choose a permission preset, apply ARGUMENT, or show current status."
   (let ((arg (string-trim argument)))
     (cond ((string-empty-p arg)
-           (lispm-set-permission-preset (lispm-read-permission-preset)))
+           (when-let* ((preset (lispm-read-permission-preset)))
+             (lispm-set-permission-preset preset)))
           ((member (downcase arg) '("status" "show"))
            (message "%s" (lispm-permission-status)))
           (t
