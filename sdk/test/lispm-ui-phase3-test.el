@@ -348,5 +348,26 @@
         (when (buffer-live-p b1) (kill-buffer b1))
         (when (buffer-live-p b2) (kill-buffer b2))))))
 
+(ert-deftest lispm-ui-phase3-choice-popup-clamps-long-label-beside-buttons ()
+  "Selecting a long choice label clamps the popup text so inline buttons do not wrap."
+  (let* ((long-label (concat "project/" (make-string 120 ?x)))
+         (buf (lispm-ui-form
+               "New LispM session"
+               `((:project :type choice :label "Project"
+                           :value "short"
+                           :choices (("short" . "short")
+                                     ("long" . ,long-label))
+                           :buttons (("Choose…" . ,#'ignore)))))))
+    (unwind-protect
+        (with-current-buffer buf
+          (lispm-ui-form-set :project "long")
+          (let* ((widget (cdr (assq :project lispm-ui-form--widgets)))
+                 (tag (widget-get widget :tag))
+                 (help (widget-get widget :help-echo)))
+            (should (string-suffix-p "… ▾" tag))
+            (should (< (length tag) (length long-label)))
+            (should (equal help long-label))))
+      (when (buffer-live-p buf) (kill-buffer buf)))))
+
 (provide 'lispm-ui-phase3-test)
 ;;; lispm-ui-phase3-test.el ends here
