@@ -68,8 +68,22 @@
 
 (defcustom lispm-desktop-preview-auto t
   "When non-nil, automatically split a preview pane on the right.
-Applies when opening Markdown, Org, LaTeX, SVG source, or image files."
+Applies when opening Markdown, Org, LaTeX, SVG source, or image files
+listed in `lispm-desktop-preview-auto-types'.  Can be overridden
+globally in user config, via Customize, or buffer-locally."
   :type 'boolean
+  :safe #'booleanp
+  :group 'lispm-desktop-preview)
+
+(defcustom lispm-desktop-preview-auto-types
+  '(markdown org latex svg-source image)
+  "Document and media kinds that automatically open a right-split preview.
+Only takes effect when `lispm-desktop-preview-auto' is non-nil."
+  :type '(set (const :tag "Markdown" markdown)
+              (const :tag "Org" org)
+              (const :tag "LaTeX" latex)
+              (const :tag "SVG source" svg-source)
+              (const :tag "Images" image))
   :group 'lispm-desktop-preview)
 
 (defcustom lispm-desktop-preview-live-delay 0.6
@@ -198,6 +212,14 @@ Kinds are `markdown', `org', `latex', `svg-source', and `image'."
   "Return non-nil when BUFFER is a text source document with a side preview."
   (memq (lispm-desktop-preview-buffer-kind buffer)
         '(markdown org latex svg-source)))
+
+(defun lispm-desktop-preview--auto-enabled-p (buffer)
+  "Return non-nil when automatic right-split preview is enabled for BUFFER."
+  (when-let* (((buffer-live-p buffer))
+              (kind (lispm-desktop-preview-buffer-kind buffer)))
+    (and (buffer-local-value 'lispm-desktop-preview-auto buffer)
+         (memq kind (buffer-local-value 'lispm-desktop-preview-auto-types buffer))
+         t)))
 
 ;;;; Preview Major Mode
 
@@ -758,8 +780,7 @@ optional STATUS is shown at the top."
 
 (defun lispm-desktop-preview--on-window-buffer-change (window-or-frame)
   "Auto-open or update the right preview pane after WINDOW-OR-FRAME changes."
-  (when (and lispm-desktop-preview-auto
-             (not noninteractive)
+  (when (and (not noninteractive)
              (not lispm-desktop-preview--in-progress))
     (let* ((win (if (windowp window-or-frame)
                     window-or-frame
@@ -768,6 +789,7 @@ optional STATUS is shown at the top."
       (when (and (buffer-live-p buf)
                  (lispm-desktop-preview--main-window-p win)
                  (lispm-desktop-preview-source-p buf)
+                 (lispm-desktop-preview--auto-enabled-p buf)
                  (not (buffer-local-value 'lispm-desktop-preview--user-closed buf)))
         (let ((lispm-desktop-preview--in-progress t))
           (lispm-desktop-preview--attach-source-hooks buf)
@@ -776,11 +798,11 @@ optional STATUS is shown at the top."
 
 (defun lispm-desktop-preview--image-display-p (buffer-or-name _action)
   "Return non-nil when image BUFFER-OR-NAME belongs in the right preview pane."
-  (when (and lispm-desktop-preview-auto
-             (not noninteractive)
+  (when (and (not noninteractive)
              (not lispm-desktop-preview--in-progress))
     (when-let* ((buffer (get-buffer buffer-or-name))
                 ((eq (lispm-desktop-preview-buffer-kind buffer) 'image))
+                ((lispm-desktop-preview--auto-enabled-p buffer))
                 (sel (selected-window))
                 ((lispm-desktop-preview--main-window-p sel))
                 (cur (window-buffer sel)))

@@ -189,5 +189,26 @@
       (when (buffer-live-p src-buf) (kill-buffer src-buf))
       (ignore-errors (delete-directory dir t)))))
 
+(ert-deftest lispm-desktop-preview-test-auto-customization-overrides ()
+  "Auto-preview defaults to enabled and respects global, local, and per-type overrides."
+  (should (eq (default-value 'lispm-desktop-preview-auto) t))
+  (should (equal (default-value 'lispm-desktop-preview-auto-types)
+                 '(markdown org latex svg-source image)))
+  (with-temp-buffer
+    (setq buffer-file-name (expand-file-name "doc.md" temporary-file-directory))
+    (should (lispm-desktop-preview--auto-enabled-p (current-buffer)))
+    ;; Global override to nil disables auto-preview.
+    (let ((lispm-desktop-preview-auto nil))
+      (should-not (lispm-desktop-preview--auto-enabled-p (current-buffer))))
+    ;; Buffer-local override to nil disables auto-preview for this buffer only.
+    (setq-local lispm-desktop-preview-auto nil)
+    (should-not (lispm-desktop-preview--auto-enabled-p (current-buffer)))
+    (kill-local-variable 'lispm-desktop-preview-auto)
+    ;; Per-type override selectively excludes markdown while keeping org.
+    (let ((lispm-desktop-preview-auto-types '(org latex)))
+      (should-not (lispm-desktop-preview--auto-enabled-p (current-buffer)))
+      (setq buffer-file-name (expand-file-name "doc.org" temporary-file-directory))
+      (should (lispm-desktop-preview--auto-enabled-p (current-buffer))))))
+
 (provide 'lispm-desktop-preview-test)
 ;;; lispm-desktop-preview-test.el ends here
