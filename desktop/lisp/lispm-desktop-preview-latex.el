@@ -214,10 +214,13 @@ FORMAT may be `dvi', `xdv', or `pdf'; FMT-NAME selects a precompiled `.fmt'."
               (set-window-parameter preview-win 'lispm-desktop-preview t))))))))
 
 (defun lispm-desktop-preview--run-latex-proc (source-buf command env on-exit)
-  "Run async LaTeX COMMAND with ENV for SOURCE-BUF, calling ON-EXIT with status."
+  "Run async LaTeX COMMAND with ENV for SOURCE-BUF, calling ON-EXIT with status.
+ON-EXIT is skipped if the process is superseded or terminated by a signal."
   (with-current-buffer source-buf
     (when (process-live-p lispm-desktop-preview--latex-process)
-      (delete-process lispm-desktop-preview--latex-process))
+      (let ((stale lispm-desktop-preview--latex-process))
+        (setq-local lispm-desktop-preview--latex-process nil)
+        (delete-process stale)))
     (let ((process-environment env))
       (setq-local lispm-desktop-preview--latex-process
                   (make-process
@@ -229,11 +232,15 @@ FORMAT may be `dvi', `xdv', or `pdf'; FMT-NAME selects a precompiled `.fmt'."
                    (lambda (proc _event)
                      (when (and (memq (process-status proc) '(exit signal))
                                 (buffer-live-p source-buf))
-                       (with-current-buffer source-buf
-                         (when (eq lispm-desktop-preview--latex-process proc)
-                           (setq-local lispm-desktop-preview--latex-process nil)))
-                       (funcall on-exit (and (eq (process-status proc) 'exit)
-                                             (= (process-exit-status proc) 0))))))))))
+                       (let ((current (eq (buffer-local-value
+                                           'lispm-desktop-preview--latex-process
+                                           source-buf)
+                                          proc)))
+                         (when current
+                           (with-current-buffer source-buf
+                             (setq-local lispm-desktop-preview--latex-process nil))
+                           (when (eq (process-status proc) 'exit)
+                             (funcall on-exit (= (process-exit-status proc) 0))))))))))))
 
 (defun lispm-desktop-preview--run-dvisvgm (source-buf dvi-file out-dir env)
   "Convert DVI-FILE in OUT-DIR to SVG pages for SOURCE-BUF with ENV."
