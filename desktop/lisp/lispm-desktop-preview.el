@@ -169,6 +169,9 @@ document uses Unicode TeX packages or CJK text."
 (defvar-local lispm-desktop-preview--latex-pdf-buffer nil
   "Compiled PDF buffer shown for this LaTeX source buffer.")
 
+(defvar-local lispm-desktop-preview--latex-rendered nil
+  "Non-nil when this preview buffer holds compiled LaTeX SVG pages.")
+
 (defvar lispm-desktop-preview--in-progress nil
   "Non-nil while `lispm-desktop-preview' is updating windows.")
 
@@ -533,29 +536,43 @@ Resolve local images against BASE-DIR and scale up to MAX-WIDTH pixels."
                          (file-name-directory buffer-file-name)
                        default-directory)))
          (max-width (lispm-desktop-preview--max-image-width preview-win))
-         (preview-buf (lispm-desktop-preview--buffer-for source-buf)))
-    (with-current-buffer preview-buf
-      (let ((inhibit-read-only t))
-        (erase-buffer)
-        (pcase kind
-          ('markdown (lispm-desktop-preview--render-markdown source-text base-dir max-width))
-          ('org (lispm-desktop-preview--render-org source-text base-dir max-width))
-          ('latex
-           (let ((engine (lispm-desktop-preview--latex-engine source-text)))
-             (lispm-desktop-preview--render-latex-structural
-              source-text base-dir max-width
-              (when (and lispm-desktop-preview-latex-compile
-                         (not noninteractive)
-                         engine
-                         (or (lispm-desktop-preview--latex-dvisvgm-p engine)
-                             (lispm-desktop-preview--pdf-converter-available-p)))
-                "Compiling LaTeX preview…"))))
-          ('svg-source (lispm-desktop-preview--render-svg-source source-text max-width)))
-        (goto-char (point-min))))
-    (save-selected-window
-      (let ((lispm-desktop-preview--in-progress t))
-        (set-window-buffer preview-win preview-buf)
-        (set-window-parameter preview-win 'lispm-desktop-preview t)))
+         (preview-buf (lispm-desktop-preview--buffer-for source-buf))
+         (keep-latex (and (eq kind 'latex)
+                          lispm-desktop-preview-latex-compile
+                          (not noninteractive)
+                          (or (buffer-local-value 'lispm-desktop-preview--latex-rendered preview-buf)
+                              (when-let* ((pdf (buffer-local-value
+                                                'lispm-desktop-preview--latex-pdf-buffer source-buf)))
+                                (and (buffer-live-p pdf)
+                                     (eq (window-buffer preview-win) pdf))))))
+         (old-start (and (eq (window-buffer preview-win) preview-buf)
+                         (window-start preview-win))))
+    (unless keep-latex
+      (with-current-buffer preview-buf
+        (let ((inhibit-read-only t))
+          (setq-local lispm-desktop-preview--latex-rendered nil)
+          (erase-buffer)
+          (pcase kind
+            ('markdown (lispm-desktop-preview--render-markdown source-text base-dir max-width))
+            ('org (lispm-desktop-preview--render-org source-text base-dir max-width))
+            ('latex
+             (let ((engine (lispm-desktop-preview--latex-engine source-text)))
+               (lispm-desktop-preview--render-latex-structural
+                source-text base-dir max-width
+                (when (and lispm-desktop-preview-latex-compile
+                           (not noninteractive)
+                           engine
+                           (or (lispm-desktop-preview--latex-dvisvgm-p engine)
+                               (lispm-desktop-preview--pdf-converter-available-p)))
+                  "Compiling LaTeX preview…"))))
+            ('svg-source (lispm-desktop-preview--render-svg-source source-text max-width)))
+          (goto-char (point-min))))
+      (save-selected-window
+        (let ((lispm-desktop-preview--in-progress t))
+          (set-window-buffer preview-win preview-buf)
+          (set-window-parameter preview-win 'lispm-desktop-preview t)
+          (when (and old-start (<= old-start (1+ (buffer-size preview-buf))))
+            (set-window-start preview-win old-start)))))
     (when (eq kind 'latex)
       (lispm-desktop-preview--compile-latex-async source-buf source-text base-dir))
     preview-buf))
@@ -566,8 +583,9 @@ Resolve local images against BASE-DIR and scale up to MAX-WIDTH pixels."
     (cancel-timer lispm-desktop-preview--timer)
     (setq-local lispm-desktop-preview--timer nil))
   (when (process-live-p lispm-desktop-preview--latex-process)
-    (delete-process lispm-desktop-preview--latex-process)
-    (setq-local lispm-desktop-preview--latex-process nil))
+    (let ((proc lispm-desktop-preview--latex-process))
+      (setq-local lispm-desktop-preview--latex-process nil)
+      (delete-process proc)))
   (when (and lispm-desktop-preview--latex-dir
              (file-directory-p lispm-desktop-preview--latex-dir))
     (ignore-errors (delete-directory lispm-desktop-preview--latex-dir t))
@@ -596,9 +614,9 @@ Resolve local images against BASE-DIR and scale up to MAX-WIDTH pixels."
                      (when (buffer-live-p b)
                        (with-current-buffer b
                          (setq-local lispm-desktop-preview--timer nil))
-                       (when-let* ((win (lispm-desktop-preview--find-window (selected-frame))))
-                         (when (get-buffer-window b (window-frame win))
-                           (lispm-desktop-preview--render-source b win)))))
+                       (when-let* ((src-win (get-buffer-window b t))
+                                   (win (lispm-desktop-preview--find-window (window-frame src-win))))
+                         (lispm-desktop-preview--render-source b win))))
                    buf)))))
 
 (defun lispm-desktop-preview--attach-source-hooks (buffer)

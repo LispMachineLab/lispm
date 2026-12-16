@@ -53,6 +53,7 @@
 (defvar lispm-desktop-preview--latex-process)
 (defvar lispm-desktop-preview--latex-dir)
 (defvar lispm-desktop-preview--latex-pdf-buffer)
+(defvar lispm-desktop-preview--latex-rendered)
 (defvar lispm-desktop-preview--in-progress)
 
 (defconst lispm-desktop-preview--latex-unicode-re
@@ -163,11 +164,19 @@ FORMAT may be `dvi', `xdv', or `pdf'; FMT-NAME selects a precompiled `.fmt'."
       (list engine "-interaction=nonstopmode" "-halt-on-error"
             "-output-directory" out-dir tex-file)))))
 
+(defun lispm-desktop-preview--source-preview-window (source-buf)
+  "Return the live preview window on the frame showing SOURCE-BUF, or nil."
+  (let* ((src-win (get-buffer-window source-buf t))
+         (frame (if (window-live-p src-win)
+                    (window-frame src-win)
+                  (selected-frame))))
+    (lispm-desktop-preview--find-window frame)))
+
 (defun lispm-desktop-preview--show-latex-svgs (source-buf out-dir)
   "Render compiled SVG pages from OUT-DIR into SOURCE-BUF's preview buffer."
   (when (buffer-live-p source-buf)
     (let ((svgs (lispm-desktop-preview--latex-page-svgs out-dir))
-          (preview-win (lispm-desktop-preview--find-window (selected-frame))))
+          (preview-win (lispm-desktop-preview--source-preview-window source-buf)))
       (when (and svgs (window-live-p preview-win))
         (let* ((preview-buf (lispm-desktop-preview--buffer-for source-buf))
                (max-width (lispm-desktop-preview--max-image-width preview-win))
@@ -184,19 +193,20 @@ FORMAT may be `dvi', `xdv', or `pdf'; FMT-NAME selects a precompiled `.fmt'."
                 (lispm-desktop-preview--insert-image svg (format "Page %d" idx) max-width)
                 (insert "\n\n")
                 (setq idx (1+ idx)))
+              (setq-local lispm-desktop-preview--latex-rendered t)
               (goto-char (point-min))))
           (save-selected-window
             (let ((lispm-desktop-preview--in-progress t))
               (set-window-buffer preview-win preview-buf)
               (set-window-parameter preview-win 'lispm-desktop-preview t)
-              (when (and old-start (<= old-start (buffer-size preview-buf)))
+              (when (and old-start (<= old-start (1+ (buffer-size preview-buf))))
                 (set-window-start preview-win old-start)))))))))
 
 (defun lispm-desktop-preview--show-latex-pdf (source-buf pdf-file)
   "Display compiled PDF-FILE for SOURCE-BUF in its preview window without focus."
   (when (and (buffer-live-p source-buf)
              (file-readable-p pdf-file))
-    (let ((preview-win (lispm-desktop-preview--find-window (selected-frame))))
+    (let ((preview-win (lispm-desktop-preview--source-preview-window source-buf)))
       (when (window-live-p preview-win)
         (let* ((existing (buffer-local-value 'lispm-desktop-preview--latex-pdf-buffer source-buf))
                (pdf-buf (if (and (buffer-live-p existing)
