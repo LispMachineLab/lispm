@@ -210,5 +210,51 @@
       (setq buffer-file-name (expand-file-name "doc.org" temporary-file-directory))
       (should (lispm-desktop-preview--auto-enabled-p (current-buffer))))))
 
+(ert-deftest lispm-desktop-preview-test-latex-fast-pipeline-helpers ()
+  "Verify Unicode detection, engine selection, preamble split, and SVG sorting."
+  ;; 1. Smart engine selection: ASCII -> pdflatex, CJK/fontspec -> xelatex.
+  (cl-letf (((symbol-function 'executable-find)
+             (lambda (prog) (concat "/tex/" prog))))
+    (let ((lispm-desktop-preview-latex-engine 'auto))
+      (should (equal (lispm-desktop-preview--latex-engine
+                      "\\documentclass{article}\n\\begin{document}Hi\\end{document}")
+                     "/tex/pdflatex"))
+      (should (equal (lispm-desktop-preview--latex-engine
+                      "\\usepackage{fontspec}\n\\begin{document}Hi\\end{document}")
+                     "/tex/xelatex"))
+      (should (equal (lispm-desktop-preview--latex-engine
+                      "\\documentclass{article}\n\\begin{document}中文\\end{document}")
+                     "/tex/xelatex"))))
+  ;; 2. Preamble / body split and deterministic .fmt key.
+  (let* ((src "\\documentclass{article}\n\\usepackage{amsmath}\n\\begin{document}\n$E=mc^2$\n\\end{document}\n")
+         (split (lispm-desktop-preview--split-latex src)))
+    (should (consp split))
+    (should (string-match-p "amsmath" (car split)))
+    (should (string-prefix-p "\\begin{document}" (cdr split)))
+    (should (equal (lispm-desktop-preview--latex-fmt-key "/tex/pdflatex" (car split))
+                   (lispm-desktop-preview--latex-fmt-key "pdflatex" (car split)))))
+  (should-not (lispm-desktop-preview--split-latex "No begin document here"))
+  ;; 3. DVI / XDV / PDF command generation.
+  (should (equal (lispm-desktop-preview--latex-command
+                  "/tex/pdflatex" "/tmp/p.tex" "/tmp" 'dvi "abc123")
+                 '("/tex/pdflatex" "-fmt" "abc123" "-output-format=dvi"
+                   "-interaction=nonstopmode" "-halt-on-error"
+                   "-output-directory" "/tmp" "/tmp/p.tex")))
+  (should (equal (lispm-desktop-preview--latex-command
+                  "/tex/xelatex" "/tmp/p.tex" "/tmp" 'xdv)
+                 '("/tex/xelatex" "-no-pdf" "-interaction=nonstopmode"
+                   "-halt-on-error" "-output-directory" "/tmp" "/tmp/p.tex")))
+  ;; 4. Numerical sorting of page-*.svg files.
+  (let ((dir (make-temp-file "lispm-preview-svg-sort-" t)))
+    (unwind-protect
+        (progn
+          (dolist (n '(10 2 1))
+            (with-temp-file (expand-file-name (format "page-%d.svg" n) dir)
+              (insert "<svg/>")))
+          (should (equal (mapcar #'file-name-nondirectory
+                                 (lispm-desktop-preview--latex-page-svgs dir))
+                         '("page-1.svg" "page-2.svg" "page-10.svg"))))
+      (ignore-errors (delete-directory dir t)))))
+
 (provide 'lispm-desktop-preview-test)
 ;;; lispm-desktop-preview-test.el ends here

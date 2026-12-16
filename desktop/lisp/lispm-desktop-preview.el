@@ -45,6 +45,7 @@
 (require 'subr-x)
 (require 'url-util)
 (require 'lispm-desktop-markdown)
+(require 'lispm-desktop-preview-latex)
 
 (declare-function lispm-desktop-platinum-main-window-p "lispm-desktop-platinum-titlebar" (window))
 (declare-function lispm-desktop-platinum-main-windows "lispm-desktop-platinum-titlebar" (&optional frame))
@@ -103,13 +104,18 @@ Only takes effect when `lispm-desktop-preview-auto' is non-nil."
 
 (defcustom lispm-desktop-preview-latex-engine 'auto
   "TeX engine used to compile LaTeX previews.
-`auto' picks the first available of `xelatex', `pdflatex', `lualatex',
-and `tectonic'."
+`auto' prefers `pdflatex' for speed and switches to `xelatex' when the
+document uses Unicode TeX packages or CJK text."
   :type '(choice (const :tag "Auto-detect" auto)
-                 (const :tag "XeLaTeX" xelatex)
                  (const :tag "pdfLaTeX" pdflatex)
+                 (const :tag "XeLaTeX" xelatex)
                  (const :tag "LuaLaTeX" lualatex)
                  (const :tag "Tectonic" tectonic))
+  :group 'lispm-desktop-preview)
+
+(defcustom lispm-desktop-preview-latex-fmt-cache t
+  "When non-nil, cache precompiled `pdflatex' preamble `.fmt' dumps."
+  :type 'boolean
   :group 'lispm-desktop-preview)
 
 ;;;; Constants and Classification
@@ -473,114 +479,6 @@ Resolve local images against BASE-DIR and scale up to MAX-WIDTH pixels."
   (unless (lispm-desktop-preview--render-org-shr source-text base-dir max-width)
     (lispm-desktop-preview--render-org-fallback source-text base-dir max-width)))
 
-;;;; LaTeX Renderer & Async PDF Compilation
-
-(defun lispm-desktop-preview--latex-engine ()
-  "Return the TeX compiler executable path, or nil when none is installed."
-  (let ((candidates (if (eq lispm-desktop-preview-latex-engine 'auto)
-                        '("xelatex" "pdflatex" "lualatex" "tectonic")
-                      (list (symbol-name lispm-desktop-preview-latex-engine)))))
-    (seq-some #'executable-find candidates)))
-
-(defun lispm-desktop-preview--pdf-converter-available-p ()
-  "Return non-nil when `doc-view-mode' has a PDF rasterizer installed."
-  (seq-some #'executable-find '("pdftoppm" "gs" "mutool")))
-
-(defun lispm-desktop-preview--render-latex-structural (source-text base-dir max-width &optional status)
-  "Render LaTeX SOURCE-TEXT structurally with `\\includegraphics' images.
-BASE-DIR resolves relative image paths, MAX-WIDTH bounds image width, and
-optional STATUS is shown at the top."
-  (when status
-    (insert (propertize (concat status "\n\n") 'face 'shadow)))
-  (dolist (line (split-string source-text "\n"))
-    (cond
-     ((string-match "\\\\\\(title\\|section\\*\\|section\\|subsection\\*\\|subsection\\|subsubsection\\*\\|subsubsection\\){\\([^}]+\\)}" line)
-      (let* ((cmd (match-string 1 line))
-             (text (match-string 2 line))
-             (level (cond ((string-prefix-p "title" cmd) 1)
-                          ((string-prefix-p "section" cmd) 1)
-                          ((string-prefix-p "subsection" cmd) 2)
-                          (t 3))))
-        (insert (propertize text 'face (lispm-desktop-markdown-heading-face level)) "\n\n")))
-     ((string-match "\\\\includegraphics\\(?:\\[[^]]*\\]\\)?{\\([^}]+\\)}" line)
-      (let* ((src (match-string 1 line))
-             (path (lispm-desktop-preview--resolve-image src base-dir t)))
-        (lispm-desktop-preview--insert-image path src max-width)
-        (insert "\n\n")))
-     ((string-match-p "\\`[ \t]*\\(?:%\\|\\\\documentclass\\|\\\\usepackage\\|\\\\begin{document}\\|\\\\end{document}\\)" line)
-      nil)
-     (t
-      (insert line "\n")))))
-
-(defun lispm-desktop-preview--latex-command (engine tex-file out-dir)
-  "Return argv list to compile TEX-FILE into OUT-DIR using ENGINE."
-  (let ((name (file-name-nondirectory engine)))
-    (if (equal name "tectonic")
-        (list engine "--outdir" out-dir tex-file)
-      (list engine "-interaction=nonstopmode" "-halt-on-error"
-            "-output-directory" out-dir tex-file))))
-
-(defun lispm-desktop-preview--show-latex-pdf (source-buf pdf-file)
-  "Display compiled PDF-FILE for SOURCE-BUF in its preview window without focus."
-  (when (and (buffer-live-p source-buf)
-             (file-readable-p pdf-file))
-    (let ((preview-win (lispm-desktop-preview--find-window (selected-frame))))
-      (when (window-live-p preview-win)
-        (let* ((existing (buffer-local-value 'lispm-desktop-preview--latex-pdf-buffer source-buf))
-               (pdf-buf (if (and (buffer-live-p existing)
-                                 (equal (buffer-file-name existing) pdf-file))
-                            (with-current-buffer existing
-                              (revert-buffer t t t)
-                              existing)
-                          (let ((auto-mode-alist (cons '("\\.pdf\\'" . doc-view-mode) auto-mode-alist)))
-                            (find-file-noselect pdf-file t)))))
-          (with-current-buffer source-buf
-            (setq-local lispm-desktop-preview--latex-pdf-buffer pdf-buf))
-          (save-selected-window
-            (let ((lispm-desktop-preview--in-progress t))
-              (set-window-buffer preview-win pdf-buf)
-              (set-window-parameter preview-win 'lispm-desktop-preview t))))))))
-
-(defun lispm-desktop-preview--compile-latex-async (source-buf source-text base-dir)
-  "Compile LaTeX SOURCE-TEXT for SOURCE-BUF asynchronously when tools exist."
-  (when-let* (((and lispm-desktop-preview-latex-compile
-                    (not noninteractive)
-                    (lispm-desktop-preview--pdf-converter-available-p)))
-              (engine (lispm-desktop-preview--latex-engine)))
-    (with-current-buffer source-buf
-      (when (process-live-p lispm-desktop-preview--latex-process)
-        (delete-process lispm-desktop-preview--latex-process))
-      (unless (and lispm-desktop-preview--latex-dir
-                   (file-directory-p lispm-desktop-preview--latex-dir))
-        (setq-local lispm-desktop-preview--latex-dir
-                    (make-temp-file "lispm-latex-preview-" t)))
-      (let* ((out-dir lispm-desktop-preview--latex-dir)
-             (tex-file (expand-file-name "preview.tex" out-dir))
-             (pdf-file (expand-file-name "preview.pdf" out-dir))
-             (process-environment
-              (cons (format "TEXINPUTS=%s:%s"
-                            (file-name-as-directory (or base-dir default-directory))
-                            (or (getenv "TEXINPUTS") ""))
-                    process-environment)))
-        (with-temp-file tex-file
-          (insert source-text))
-        (setq-local lispm-desktop-preview--latex-process
-                    (make-process
-                     :name "lispm-latex-preview"
-                     :buffer nil
-                     :noquery t
-                     :command (lispm-desktop-preview--latex-command engine tex-file out-dir)
-                     :sentinel
-                     (lambda (proc _event)
-                       (when (and (memq (process-status proc) '(exit signal))
-                                  (buffer-live-p source-buf))
-                         (with-current-buffer source-buf
-                           (when (eq lispm-desktop-preview--latex-process proc)
-                             (setq-local lispm-desktop-preview--latex-process nil)))
-                         (when (and (eq (process-status proc) 'exit)
-                                    (= (process-exit-status proc) 0))
-                           (lispm-desktop-preview--show-latex-pdf source-buf pdf-file))))))))))
-
 ;;;; SVG Source Renderer
 
 (defun lispm-desktop-preview--render-svg-source (source-text max-width)
@@ -643,13 +541,15 @@ optional STATUS is shown at the top."
           ('markdown (lispm-desktop-preview--render-markdown source-text base-dir max-width))
           ('org (lispm-desktop-preview--render-org source-text base-dir max-width))
           ('latex
-           (lispm-desktop-preview--render-latex-structural
-            source-text base-dir max-width
-            (when (and lispm-desktop-preview-latex-compile
-                       (not noninteractive)
-                       (lispm-desktop-preview--latex-engine)
-                       (lispm-desktop-preview--pdf-converter-available-p))
-              "Compiling LaTeX preview…")))
+           (let ((engine (lispm-desktop-preview--latex-engine source-text)))
+             (lispm-desktop-preview--render-latex-structural
+              source-text base-dir max-width
+              (when (and lispm-desktop-preview-latex-compile
+                         (not noninteractive)
+                         engine
+                         (or (lispm-desktop-preview--latex-dvisvgm-p engine)
+                             (lispm-desktop-preview--pdf-converter-available-p)))
+                "Compiling LaTeX preview…"))))
           ('svg-source (lispm-desktop-preview--render-svg-source source-text max-width)))
         (goto-char (point-min))))
     (save-selected-window
