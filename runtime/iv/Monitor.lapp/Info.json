@@ -1,0 +1,1 @@
+{"schema":1,"id":"org.lispm.monitor","name":"RMR Monitor","version":"1.0.0","runtime":"native","entry":"Contents/Monitor","platforms":["darwin"],"architectures":["arm64"],"capabilities":["runtime"]}

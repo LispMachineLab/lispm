@@ -1,0 +1,1 @@
+{"schema":1,"id":"org.lispm.clock","name":"Time Stamp","version":"1.0.0","runtime":"sbcl","entry":"Contents/main.lisp","capabilities":["support-write"]}

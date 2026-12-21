@@ -1,0 +1,51 @@
+;;; test_guide.el --- NS guide measurement regression -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+(require 'ert)
+(require 'cl-lib)
+(require 'lispm-desktop-guide)
+
+(ert-deftest iv-guide-ns-avoids-eager-native-measurement ()
+  (let* ((buffer (get-buffer-create lispm-desktop-guide-buffer-name))
+         (frame (selected-frame))
+         (window (selected-window))
+         (lispm-desktop-guide--index 0)
+         (resizes nil)
+         (calls 0))
+    (unwind-protect
+        (save-window-excursion
+          (set-window-buffer window buffer)
+          (cl-letf (((symbol-function 'window-system) (lambda (&optional _) 'ns))
+                    ((symbol-function 'window-text-pixel-size)
+                     (lambda (&rest _) (ert-fail "Unsafe NS guide measurement")))
+                    ((symbol-function 'lispm-desktop-guide--insert-step)
+                     (lambda (step &rest _)
+                       (cl-incf calls)
+                       (insert (symbol-name (car step)) "\nNext")))
+                    ((symbol-function 'lispm-ui-show-focus) #'ignore)
+                    ((symbol-function 'lispm-desktop-app-window-rolled-p) #'ignore)
+                    ((symbol-function 'frame-text-height) (lambda (&rest _) 320))
+                    ((symbol-function 'set-frame-size)
+                     (lambda (_frame width height pixelwise)
+                       (push (list width height pixelwise) resizes)))
+                    ((symbol-function 'lispm-desktop-platinum-frame-update) #'ignore)
+                    ((symbol-function 'lispm-desktop-apps-keep-on-desktop) #'ignore))
+            (should-not (lispm-desktop-guide--measure-p window))
+            (lispm-desktop-guide--fit frame)
+            (should (= calls 1))
+            (should (= (cadar resizes) 480))
+            (with-current-buffer buffer
+              (should (equal (buffer-string) "welcome\nNext")))
+            (lispm-desktop-guide--render)
+            (should (= calls 2))))
+      (kill-buffer buffer))))
+
+(ert-deftest iv-guide-other-backends-keep-measurement ()
+  (cl-letf (((symbol-function 'window-system) (lambda (&optional _) 'x)))
+    (should (lispm-desktop-guide--measure-p (selected-window)))))
+
+(ert-deftest iv-guide-ns-height-respects-parent ()
+  (cl-letf (((symbol-function 'frame-parent) (lambda (&rest _) (selected-frame)))
+            ((symbol-function 'frame-pixel-height) (lambda (&rest _) 400)))
+    (should (= (lispm-desktop-guide--ns-height (selected-frame)) 320))))
+
+(provide 'test_guide)

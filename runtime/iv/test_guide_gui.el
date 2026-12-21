@@ -1,0 +1,20 @@
+;;; test_guide_gui.el --- Disposable NS guide rendering probe -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+(require 'lispm-desktop)
+(unless (and (display-graphic-p) (eq (window-system) 'ns))
+  (error "A graphical NS Emacs session is required"))
+(setq lispm-desktop-guide-shown t)
+(lispm-desktop-set-look 'platinum)
+(set-window-buffer (selected-window) (lispm-desktop-buffer))
+(lispm-desktop--render (selected-window))
+(let ((guide (lispm-desktop-guide 'again)))
+  (unless (frame-live-p guide) (error "Guide did not open"))
+  ;; Render each real step in its window without launching the demo actions.
+  (dotimes (index (length (lispm-desktop-guide--steps)))
+    (setq lispm-desktop-guide--index index)
+    (lispm-desktop-guide--render)
+    (redisplay t)
+    (sit-for .1))
+  (lispm-desktop-guide-close))
+(message "NS guide rendering probe passed")
+(kill-emacs 0)

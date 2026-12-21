@@ -489,6 +489,8 @@ Its value is `(DIRECTORY ITEMS SELECTED)'."
                   (lispm-finder--child-path lispm-finder--selected lispm-finder--directory))))
     (lispm-finder--open-external target)))
 
+(defvar lispm-finder-open-directory-functions nil
+  "Functions accepting a local directory. Stop at the first non-nil handler.")
 (defun lispm-finder-open (&optional external)
   "Open the selected item: a folder in the window, a file in the editor.
 With prefix argument EXTERNAL, open a disk item in the system's default app."
@@ -507,6 +509,9 @@ With prefix argument EXTERNAL, open a disk item in the system's default app."
                     ((and lispm-finder-bundle-p-function
                           (funcall lispm-finder-bundle-p-function path))
                      (setq edit-path path))
+                    ((and (not (file-remote-p path)) (file-directory-p path)
+                          (run-hook-with-args-until-success
+                           'lispm-finder-open-directory-functions path)) nil)
                     ((file-directory-p path) (lispm-finder--go path t))
                     (t (setq edit-path path)))))))
       (cond (ext-path (lispm-finder--open-external ext-path))

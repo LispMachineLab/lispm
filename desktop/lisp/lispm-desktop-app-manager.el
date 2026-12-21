@@ -520,6 +520,10 @@ normal confirmation; busy items cannot be updated or uninstalled."
    :current lispm-desktop-app-manager--filter)
   (insert " ")
   (lispm-desktop-app-manager--button (lispm-desktop-tr "Refresh") #'lispm-desktop-app-manager-refresh)
+  (when (and (fboundp 'lispm-lapp-manage) (executable-find "python3"))
+    (insert " ")
+    (lispm-desktop-app-manager--button
+     ".lapp…" (lambda () (call-interactively 'lispm-lapp-manage))))
   (insert "\n")
   (let* ((items (lispm-desktop-app-manager--matches))
          (size (lispm-desktop-app-manager--page-size))

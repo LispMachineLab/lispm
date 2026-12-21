@@ -280,6 +280,12 @@ window configuration after unlock exposes `*scratch*'."
   (when (fboundp 'lispm-desktop-early-reveal-frame)
     (lispm-desktop-early-reveal-frame)))
 
+(declare-function lispm-lapp-setup "lispm-desktop-lapp")
+(defun lispm-desktop--start-bundles ()
+  (condition-case err
+      (when (require 'lispm-desktop-lapp nil t) (lispm-lapp-setup))
+    (error (message "LispM bundles unavailable — %s" (error-message-string err)))))
+
 (defun lispm-desktop--setup-desktop (first)
   "Set Emacs up as the desktop; FIRST is non-nil at the first start."
   (lispm-desktop-assistant-progress 0 4 "Preparing common packages")
@@ -362,6 +368,9 @@ window configuration after unlock exposes `*scratch*'."
   (lispm-agents-setup-codex)
   ;; After the agents, whose sessions it reads; off unless asked for.
   (lispm-desktop-setup-kernel)
+  ;; Optional local bundles. Discovery is deferred until after the first frame.
+  (unless noninteractive
+    (add-hook 'window-setup-hook #'lispm-desktop--start-bundles))
   ;; After init, so personal.el can still set `lispm-desktop-window-manager'.
   (add-hook 'window-setup-hook #'lispm-desktop-setup-exwm)
   (add-hook 'window-setup-hook #'lispm-desktop--show-startup-view)
@@ -424,6 +433,7 @@ are set up as there; then the first frame becomes the terminal, see
   (when (fboundp 'lispm-desktop-early-reveal-frame)
     (lispm-desktop-early-reveal-frame))
   (dolist (fn '(lispm-desktop-activate
+                lispm-desktop--start-bundles
                 lispm-desktop--show-startup-view
                 lispm-desktop-start-as--open-terminal
                 lispm-desktop-setup-exwm
