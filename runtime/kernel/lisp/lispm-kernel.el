@@ -108,9 +108,7 @@ timer does.  It calls `lispm-kernel-dispatch' later, with
   (waiters nil)
   (waiters-tail nil)
   ;; Earliest possible deadline.  Completing it early costs at most one wake.
-  expiry-at
-  (buffered-bytes 0)
-  (buffered-lines 0))
+  expiry-at)
 
 (cl-defstruct (lispm-kernel--pending (:constructor lispm-kernel--pending) (:copier nil))
   "A request waiting for its final word."
@@ -294,9 +292,7 @@ Callbacks waiting hear nothing more."
           (lispm-kernel-runtime-waiters-tail runtime) nil
           (lispm-kernel-runtime-incoming runtime) nil
           (lispm-kernel-runtime-ready runtime) nil
-          (lispm-kernel-runtime-partial runtime) nil
-          (lispm-kernel-runtime-buffered-bytes runtime) 0
-          (lispm-kernel-runtime-buffered-lines runtime) 0)
+          (lispm-kernel-runtime-partial runtime) nil)
     (dolist (process (list (lispm-kernel-runtime-process runtime) (lispm-kernel-runtime-stderr runtime)))
       (when (process-live-p process)
         (delete-process process)))))
@@ -488,56 +484,21 @@ When EXACT is given, remove only that failed send, preserving reply order."
 
 ;;;; Receiving
 
-(defvar lispm-kernel-event-byte-limit (* 32 1024 1024)
-  "Maximum unconsumed wire bytes per connection, including partial frames.")
-
-(defvar lispm-kernel-event-line-limit 65536
-  "Maximum queued complete frames per connection.")
-
-(defun lispm-kernel--overflow (runtime)
-  "Record an ingress overflow on RUNTIME and defer abandonment to dispatch."
-  (setf (lispm-kernel-runtime-last-error runtime) '(overflow event-queue)
-        (lispm-kernel-runtime-exited runtime) '(overflow event-queue)
-        (lispm-kernel-runtime-exited-at runtime) (float-time)
-        (lispm-kernel-runtime-incoming runtime) nil
-        (lispm-kernel-runtime-ready runtime) nil
-        (lispm-kernel-runtime-partial runtime) nil
-        (lispm-kernel-runtime-buffered-bytes runtime) 0
-        (lispm-kernel-runtime-buffered-lines runtime) 0)
-  (lispm-kernel--schedule runtime))
-
 (defun lispm-kernel--filter (runtime string)
-  "Bound ingress before splitting STRING into frames for RUNTIME."
-  (unless (or (lispm-kernel-runtime-closed runtime)
-              (lispm-kernel-runtime-exited runtime))
-    (if (> (cl-incf (lispm-kernel-runtime-buffered-bytes runtime) (string-bytes string))
-           lispm-kernel-event-byte-limit)
-        (lispm-kernel--overflow runtime)
-      (lispm-kernel--accept-frames runtime string))))
-
-(defun lispm-kernel--accept-frames (runtime string)
   "Queue the lines of STRING, output of RUNTIME's kernel, and schedule them."
-  (unless (or (lispm-kernel-runtime-closed runtime)
-              (lispm-kernel-runtime-exited runtime))
-    (let ((start 0)
-          (overflow nil)
-          newline)
-      (while (and (not overflow) (setq newline (string-search "\n" string start)))
-        (if (> (cl-incf (lispm-kernel-runtime-buffered-lines runtime))
-               lispm-kernel-event-line-limit)
-            (setq overflow t)
-          (let ((piece (substring string start newline)))
-            (push (if (lispm-kernel-runtime-partial runtime)
-                      (prog1 (apply #'concat (nreverse (cons piece (lispm-kernel-runtime-partial runtime))))
-                        (setf (lispm-kernel-runtime-partial runtime) nil))
-                    piece)
-                  (lispm-kernel-runtime-incoming runtime)))
-          (setq start (1+ newline))))
-      (if overflow
-          (lispm-kernel--overflow runtime)
-        (when (< start (length string))
-          (push (substring string start) (lispm-kernel-runtime-partial runtime)))
-        (lispm-kernel--schedule runtime)))))
+  (unless (lispm-kernel-runtime-closed runtime)
+    (let ((start 0) newline)
+      (while (setq newline (string-search "\n" string start))
+        (let ((piece (substring string start newline)))
+          (push (if (lispm-kernel-runtime-partial runtime)
+                    (prog1 (apply #'concat (nreverse (cons piece (lispm-kernel-runtime-partial runtime))))
+                      (setf (lispm-kernel-runtime-partial runtime) nil))
+                  piece)
+                (lispm-kernel-runtime-incoming runtime)))
+        (setq start (1+ newline)))
+      (when (< start (length string))
+        (push (substring string start) (lispm-kernel-runtime-partial runtime))))
+    (lispm-kernel--schedule runtime)))
 
 (defun lispm-kernel--sentinel (runtime process)
   "Note that RUNTIME's kernel PROCESS has exited."
@@ -565,10 +526,7 @@ When EXACT is given, remove only that failed send, preserving reply order."
   (unless (lispm-kernel-runtime-ready runtime)
     (setf (lispm-kernel-runtime-ready runtime) (nreverse (lispm-kernel-runtime-incoming runtime))
           (lispm-kernel-runtime-incoming runtime) nil))
-  (when-let* ((line (pop (lispm-kernel-runtime-ready runtime))))
-    (cl-decf (lispm-kernel-runtime-buffered-lines runtime))
-    (cl-decf (lispm-kernel-runtime-buffered-bytes runtime) (1+ (string-bytes line)))
-    line))
+  (pop (lispm-kernel-runtime-ready runtime)))
 
 (defun lispm-kernel--lines-p (runtime)
   "Return non-nil when RUNTIME has queued incoming or ready lines."
@@ -715,25 +673,10 @@ A normal dispatch slice does no table walk until the cached lower bound."
     (dolist (id (sort ids #'<))
       (lispm-kernel--deliver runtime id 'lost nil t)))
   (setf (lispm-kernel-runtime-waiters runtime) nil
-        (lispm-kernel-runtime-waiters-tail runtime) nil
-        (lispm-kernel-runtime-incoming runtime) nil
-        (lispm-kernel-runtime-ready runtime) nil
-        (lispm-kernel-runtime-partial runtime) nil
-        (lispm-kernel-runtime-buffered-bytes runtime) 0
-        (lispm-kernel-runtime-buffered-lines runtime) 0)
+        (lispm-kernel-runtime-waiters-tail runtime) nil)
   (lispm-kernel--cancel-timers runtime)
-  (let ((proc (lispm-kernel-runtime-process runtime)))
-    (when (process-live-p proc)
-      (set-process-filter proc #'ignore)
-      (set-process-sentinel proc #'ignore)
-      (if (lispm-kernel-runtime-socket-path runtime)
-          (delete-process proc)
-        ;; Give a locally owned kernel a bounded window to shut down cleanly.
-        (ignore-errors (lispm-kernel--send runtime '(quit)))
-        (run-at-time 1 nil (lambda (p)
-                             (when (process-live-p p)
-                               (delete-process p)))
-                     proc))))
+  (when (process-live-p (lispm-kernel-runtime-process runtime))
+    (delete-process (lispm-kernel-runtime-process runtime)))
   (let ((stderr (lispm-kernel-runtime-stderr runtime)))
     (when (process-live-p stderr)
       ;; What it said last, read before its pipe goes.
