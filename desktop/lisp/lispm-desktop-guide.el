@@ -440,9 +440,10 @@ usable with a fixed height and normal wrapping on that port."
 
 (defun lispm-desktop-guide--ns-height (frame)
   "Return a conservative guide height for the NS port.
-Respect the parent frame on smaller desktops.  Leave text scrolling
+Respect the desktop frame on smaller displays.  Leave text scrolling
 and the regular frame resize controls available."
-  (let ((parent (frame-parent frame)))
+  (let ((parent (or (lispm-desktop-platinum-window-parent frame)
+                    (frame-parent frame))))
     (if (frame-live-p parent)
         (max 180 (min 480 (- (frame-pixel-height parent) 80)))
       480)))
