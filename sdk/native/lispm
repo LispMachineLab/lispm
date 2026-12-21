@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+import asyncio, hashlib, json, os, re, shutil, subprocess, sys, tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from host import ROOT, session, lapp
+from services import NAMES, POLICY, COMMON, IDS
+
+
+def new(folder, example="Counter"):
+    name = folder.name
+    if not re.fullmatch("[A-Za-z][A-Za-z0-9-]{0,48}", name):
+        raise ValueError("invalid project name")
+    key = "org.example." + name.lower()
+    source = (
+        (HERE / "examples" / (example + ".lisp"))
+        .read_text()
+        .replace("org.example." + example.lower(), key)
+    )
+    grants = ["window"]
+    folder.mkdir()
+    if example == "Monitor":
+        shutil.copyfile(HERE / "worker-example.lisp", folder / "worker.lisp")
+        grants += ["worker", "task.submit", "task.cancel", "task.status", "stats"]
+    if example == "Editor":
+        grants += ["editor"]
+    (folder / "main.lisp").write_text(source)
+    info = dict(
+        schema=1,
+        id=key,
+        name=name,
+        version="1.0.0",
+        minSDK=1,
+        runtime="sbcl",
+        entry="Contents/Executables/entry.lisp",
+        capabilities=grants,
+        workload="foreground",
+        platforms=["darwin"],
+        architectures=["arm64"],
+        dependencies=[],
+        services=[],
+    )
+    (folder / "Info.json").write_text(json.dumps(info, indent=2) + "\n")
+
+
+def build(project):
+    info = json.loads(
+        (project / "Info.json").read_text(), object_pairs_hook=lapp.unique
+    )
+    key = lapp.ident(info["id"])
+    name = info["name"]
+    if not re.fullmatch("[A-Za-z][A-Za-z0-9-]{0,48}", name):
+        raise ValueError("invalid project name")
+    out = project / "build"
+    if out.is_symlink():
+        raise ValueError("unsafe build directory")
+    out.mkdir(exist_ok=True)
+    bundle = out / (name + ".lapp")
+    with tempfile.TemporaryDirectory(dir=out) as temp:
+        stage = Path(temp) / bundle.name
+        exe = stage / "Contents/Executables"
+        exe.mkdir(parents=True)
+        for src in [
+            ROOT / "runtime/lds/native/appkit.lisp",
+            HERE / "lsi.lisp",
+            HERE / "sdk.lisp",
+            HERE / "entry.lisp",
+            project / "main.lisp",
+        ]:
+            shutil.copyfile(src, exe / src.name)
+        if (project / "worker.lisp").is_file():
+            shutil.copyfile(project / "worker.lisp", exe / "worker.lisp")
+        for sub in ("Resources", "Frameworks", "Services"):
+            (stage / "Contents" / sub).mkdir()
+        resources = project / "Resources"
+        if resources.exists():
+            for item in lapp.tree(resources):
+                dest = stage / "Contents/Resources" / item.relative_to(resources)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(item, dest)
+        shutil.copyfile(ROOT / "LICENSE", stage / "Contents/Resources/SDK-LICENSE")
+        # Use a stable source date and reuse verified artifacts for unchanged inputs.
+        info["sbcl"] = subprocess.check_output(["sbcl", "--version"], text=True).strip()
+        info["buildRecipe"] = hashlib.sha256(
+            (HERE / "compile.lisp").read_bytes()
+        ).hexdigest()
+        info["sourceDigest"] = lapp.digest(stage)
+        if bundle.exists() and not bundle.is_symlink():
+            lapp.manifest(bundle)
+            old = json.loads((bundle / "Info.json").read_bytes())
+            if old.pop("integrity", None) and old == info:
+                return bundle
+        for source in exe.glob("*.lisp"):
+            os.utime(source, (946684800, 946684800))
+        subprocess.run(
+            [
+                "sbcl",
+                "--noinform",
+                "--no-sysinit",
+                "--no-userinit",
+                "--script",
+                HERE / "compile.lisp",
+            ],
+            cwd=exe,
+            env=dict(os.environ, LISPM_APPLICATION_ID=key),
+            check=True,
+        )
+        info["integrity"] = {
+            str(p.relative_to(stage)): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in sorted(lapp.tree(stage))
+        }
+        (stage / "Info.json").write_text(
+            json.dumps(info, sort_keys=True, indent=2) + "\n"
+        )
+        lapp.manifest(stage)
+        if bundle.exists():
+            if bundle.is_symlink() or lapp.manifest(bundle)["id"] != key:
+                raise ValueError("unexpected output")
+            if lapp.digest(bundle) == lapp.digest(stage):
+                return bundle
+            previous = out / (name + "." + lapp.digest(bundle)[:16] + ".previous")
+            if previous.exists():
+                previous = out / (previous.name + "." + os.urandom(8).hex())
+            bundle.rename(previous)
+        stage.rename(bundle)
+    return bundle
+
+
+def main(op, *args):
+    if op == "new":
+        return new(Path(args[0]))
+    if op == "essential":
+        dest=Path(args[0]); dest.mkdir(parents=True,exist_ok=True)
+        for name in NAMES:
+            folder=dest/name
+            if not folder.exists(): folder.mkdir()
+            source=(HERE/"essential"/(name+".lisp")).read_text()
+            common=(HERE/"essential-common.lisp").read_text()
+            if folder.is_symlink() or (folder/"main.lisp").exists() or (folder/"Info.json").exists():
+                raise ValueError("use a fresh Essential output directory")
+            (folder/"main.lisp").write_text(source.replace("(in-package :essential)",common,1))
+            info=dict(schema=1,id="org.lispm."+name.lower(),name=name,version="1.0.0",
+                minSDK=1,runtime="sbcl",entry="Contents/Executables/entry.lisp",
+                capabilities=sorted(POLICY[name]|COMMON|{"window","stats"}),workload="foreground",
+                platforms=["darwin"],architectures=["arm64"],dependencies=[],services=[])
+            (folder/"Info.json").write_text(json.dumps(info,indent=2))
+            print(build(folder))
+        return
+    if op == "install-essential":
+        root=Path(args[0]).resolve()
+        from services import registry
+        with lapp.locked():
+            trust=registry()
+            for name in NAMES:
+                bundle=root/name/"build"/(name+".lapp")
+                row=lapp.manifest(bundle)
+                if row["id"]!="org.lispm."+name.lower(): raise ValueError("wrong identity")
+                existing=lapp.scan()[0].get(row["id"])
+                if existing is None: lapp.operation("install",str(bundle))
+                elif lapp.digest(Path(existing["path"]))!=lapp.digest(bundle):
+                    lapp.operation("update",str(bundle))
+                trust[row["id"]]=lapp.digest(bundle)
+            lapp.atomic(lapp.CACHE/"gen1-trust.json",trust)
+        return
+    if op == "desktop":
+        return asyncio.run(session([]))
+    if op == "examples":
+        dest = Path(args[0])
+        dest.mkdir(parents=True, exist_ok=True)
+        for example in sorted((HERE / "examples").glob("*.lisp")):
+            folder = dest / example.stem
+            if not folder.exists():
+                new(folder, example.stem)
+            print(build(folder))
+        return
+    if op in ("build", "package", "validate", "test", "run") and not args:
+        bundle = build(Path.cwd())
+        if op in ("build", "package"):
+            return print(bundle)
+        if op == "validate":
+            args = (str(bundle),)
+        else:
+            with tempfile.TemporaryDirectory() as temp:
+                subprocess.run(
+                    [sys.executable, "-IB", __file__, "trial", op, str(bundle)],
+                    env=dict(os.environ, LISPM_APP_HOME=temp),
+                    check=True,
+                )
+            return
+    if op == "trial":
+        from checks import smoke
+
+        with lapp.locked():
+            lapp.operation("install", args[1])
+        asyncio.run(
+            session(
+                [lapp.manifest(Path(args[1]))["id"]],
+                smoke if args[0] == "test" else None,
+            )
+        )
+        return
+    if op in ("run", "test") and args and args[0] == "--allow-worker":
+        from checks import smoke
+
+        if len(args) < 2:
+            raise ValueError("provide installed IDs")
+        return asyncio.run(
+            session(args[1:], smoke if op == "test" else None, workers=True)
+        )
+    if op == "run":
+        return asyncio.run(session(args))
+    if op == "test":
+        from checks import smoke
+
+        return asyncio.run(session(args, smoke))
+    if op not in ("install", "uninstall", "validate", "update", "rollback"):
+        raise ValueError("unknown operation")
+    with lapp.locked():
+        print(json.dumps(lapp.operation(op, args[0])))
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if len(sys.argv) < 2:
+        raise SystemExit(
+            "lispm new NAME | build | package | validate | install PATH | run [IDs] | test [IDs] | uninstall ID"
+        )
+    main(*sys.argv[1:])
