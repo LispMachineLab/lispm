@@ -1,0 +1,30 @@
+;;; desktop-smoke.el --- Batch only, with cached packages -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+(when (getenv "AUTH") (setq lispm-auth-service-program (getenv "AUTH")))
+(setq package-directory-list (list (getenv "LISPM_DEPS"))
+      package-user-dir (expand-file-name "elpa" (getenv "HOME")))
+(load (expand-file-name "desktop/early-init.el"))
+(condition-case err
+    (load (expand-file-name "desktop/init.el"))
+  (file-error
+   (unless (string-match-p "Cannot bind server socket" (error-message-string err))
+     (signal (car err) (cdr err)))
+   (message "Server bind unavailable after desktop setup")))
+(princ (list :desktop (featurep 'lispm-desktop)
+             :kernel (featurep 'lispm-kernel)
+             :mode (bound-and-true-p lispm-kernel-sessions-mode)
+             :library (locate-library "lispm-kernel")))
+(terpri)
+;; Upstream deliberately skips enabling modes in noninteractive Emacs.
+(unless (featurep 'lispm-desktop) (error "Desktop setup failed"))
+(when noninteractive (lispm-desktop-kernel--turn-on))
+(let ((rt (lispm-kernel-desktop-runtime)) (end (+ (float-time) 5)) value)
+  (unless rt (error "No session kernel"))
+  (while (and (< (float-time) end) (not (lispm-kernel-runtime-hello rt)))
+    (accept-process-output nil 0.01) (lispm-kernel-dispatch rt))
+  (unless (lispm-kernel-feature-p rt :rmr-v2) (error "No RMR greeting"))
+  (lispm-kernel-submit rt 'echo 42 :on-result (lambda (k v) (setq value (list k v))))
+  (while (and (< (float-time) end) (null value))
+    (accept-process-output nil 0.01) (lispm-kernel-dispatch rt))
+  (princ (list :rmr-v2 t :result value))
+  (unless (equal value '(success 42)) (error "No echo")))

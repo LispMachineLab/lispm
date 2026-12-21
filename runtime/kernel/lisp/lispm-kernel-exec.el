@@ -272,6 +272,15 @@ isolation.  When rejected for capacity, delegate to FALLBACK."
                                   (expand-file-name found))))))))
     (when (and runtime file)
       (let ((environment process-environment)
+            ;; Each class threshold counts all live jobs of its application.
+            ;; Keep long-lived pipes outside the compiler budget.
+            (policy (pcase (file-name-nondirectory program)
+                      ((or "cc" "c++" "clang" "clang++" "gcc" "g++"
+                           "swiftc" "rustc" "make" "ninja")
+                       '("org.lispm.build" . :compute))
+                      ((or "clangd" "rust-analyzer" "sourcekit-lsp")
+                       '("org.lispm.language" . :foreground))
+                      (_ '("org.lispm.tools" . :io))))
             (effective-timeout (or timeout lispm-kernel-exec-timeout))
             (chunks nil)
             (aborted nil)
@@ -279,8 +288,9 @@ isolation.  When rejected for capacity, delegate to FALLBACK."
         (condition-case nil
             (progn
               (setq id
-                    (lispm-kernel-submit
-                     runtime 'exec
+                    (lispm-kernel-submit-workload
+                     runtime (car policy) (cdr policy)
+                     'exec
                      (list :program file :args args :cwd local-cwd
                            :env (if remote
                                     (lispm-kernel-exec--remote-environment local-cwd)
@@ -361,8 +371,8 @@ function when the kernel took the request, or nil when it cannot."
       (condition-case nil
           (progn
             (setq id
-                  (lispm-kernel-submit
-                   runtime 'http-stream
+                  (lispm-kernel-submit-workload
+                   runtime "org.lispm.http" :io 'http-stream
                    (list :url url :headers headers :body body
                          :curl (or (and curl (executable-find curl)) curl "curl")
                          :speed-time 600
@@ -442,8 +452,8 @@ function when the kernel took the request, or nil when it cannot."
           (condition-case nil
               (progn
                 (setq id
-                      (lispm-kernel-submit
-                       runtime 'search-files
+                      (lispm-kernel-submit-workload
+                       runtime "org.lispm.search" :io 'search-files
                        (list :files local-files
                              :pattern pattern
                              :case-fold (and case-fold t)
@@ -490,8 +500,8 @@ COALESCE defaults to t.  FALLBACK and OWNER behave as in
       (condition-case nil
           (progn
             (setq id
-                  (lispm-kernel-submit
-                   runtime 'llm-stream
+                  (lispm-kernel-submit-workload
+                   runtime "org.lispm.agent" :agent 'llm-stream
                    (list :dialect (if (eq dialect 'openai) :openai :anthropic)
                          :url url
                          :headers headers

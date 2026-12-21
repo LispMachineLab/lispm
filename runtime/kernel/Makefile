@@ -52,7 +52,7 @@ test-lisp:
 	  --eval '(asdf:test-system "lispm-kernel")'
 
 test-emacs: $(PROGRAM)
-	LISPM_KERNEL_PROGRAM=$(abspath $(PROGRAM)) $(EMACS_BATCH) \
+	LISPM_KERNEL_PROGRAM="$(CURDIR)/$(PROGRAM)" $(EMACS_BATCH) \
 	  -l test/lispm-kernel-test.el -l test/lispm-kernel-program-test.el -l test/lispm-kernel-package-test.el \
 	  -l test/lispm-kernel-exec-test.el -l test/lispm-kernel-agent-test.el \
 	  $(if $(AGENTS),-l test/lispm-kernel-desktop-test.el) \
@@ -86,3 +86,21 @@ check-pins:
 
 clean:
 	/bin/rm -rf build
+
+# Exercise the installed protocol-1 sidecar or one built by "make all".
+RMR_PROGRAM ?= $(CURDIR)/$(PROGRAM)
+.PHONY: test-rmr bench-rmr
+test-rmr:
+	test -x "$(RMR_PROGRAM)"
+	LISPM_KERNEL_PROGRAM="$(RMR_PROGRAM)" $(EMACS_BATCH) \
+	  -l test/lispm-kernel-rmr-test.el -f ert-run-tests-batch-and-exit
+
+bench-rmr:
+	test -x "$(RMR_PROGRAM)"
+	LISPM_KERNEL_PROGRAM="$(RMR_PROGRAM)" $(EMACS_BATCH) -l bench/rmr-compare.el
+
+.PHONY: test-native-rmr
+test-native-rmr: $(PROGRAM)
+	$(SBCL_RUN) --load test/native-rmr.lisp
+	LISPM_KERNEL_PROGRAM="$(CURDIR)/$(PROGRAM)" $(EMACS_BATCH) \
+	  -l test/phase2.el -f ert-run-tests-batch-and-exit

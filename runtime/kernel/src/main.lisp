@@ -100,7 +100,7 @@ Return `:version' when `--version' is passed, or a keyword plist of options."
                       :reactor *max-reactor-slots*
                       :stream-credit *exec-stream-credit*)
         :nanoseconds (and (lispm-kernel/files:native-stat-p) t)
-        :features '(:agent-actors :sse-decode :effect-rpc :socket-reconnect)
+        :features '(:rmr-v3 :rmr-v2 :agent-actors :sse-decode :effect-rpc :socket-reconnect)
         :jobs (sort (loop for name being the hash-keys of *jobs* collect name) #'string<)))
 
 (declaim (ftype (function () *) main))

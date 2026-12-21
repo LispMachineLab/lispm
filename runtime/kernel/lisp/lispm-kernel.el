@@ -106,7 +106,12 @@ timer does.  It calls `lispm-kernel-dispatch' later, with
   (generations (make-hash-table :test #'eql))
   ;; Callbacks waiting for (stats ...) and (pong ...), oldest first, with tail pointer.
   (waiters nil)
-  (waiters-tail nil))
+  (waiters-tail nil)
+  ;; Earliest possible deadline.  Completing it early costs at most one wake.
+  expiry-at
+  ;; Private lifecycle observer for an owning service, never a global hook.
+  lifecycle
+  (buffered-bytes 0) (buffered-lines 0))
 
 (cl-defstruct (lispm-kernel--pending (:constructor lispm-kernel--pending) (:copier nil))
   "A request waiting for its final word."
@@ -275,7 +280,8 @@ A kernel whose exit Emacs has not heard of yet says so from its process."
   (dolist (timer (list (lispm-kernel-runtime-timer runtime) (lispm-kernel-runtime-expiry-timer runtime)))
     (when timer (cancel-timer timer)))
   (setf (lispm-kernel-runtime-timer runtime) nil
-        (lispm-kernel-runtime-expiry-timer runtime) nil))
+        (lispm-kernel-runtime-expiry-timer runtime) nil
+        (lispm-kernel-runtime-expiry-at runtime) nil))
 
 (defun lispm-kernel-stop (runtime)
   "Stop RUNTIME's kernel at once, without waiting for its work.
@@ -355,8 +361,19 @@ as `json-serialize' output) are decoded into multibyte characters so
     (process-send-string (lispm-kernel-runtime-process runtime)
                          (concat (prin1-to-string form) "\n"))))
 
+(defun lispm-kernel-submit-workload (runtime application workload job input &rest keys)
+  "Submit a managed adapter JOB, preserving legacy peers and caller ownership.
+APPLICATION and WORKLOAD are fixed by the adapter, never by job input.
+Direct submissions and their dependency graphs retain their own policy."
+  (apply #'lispm-kernel-submit runtime job input
+         (if (and (lispm-kernel-feature-p runtime :rmr-v2)
+                  (lispm-kernel-feature-p runtime :rmr-v3))
+             (append (list :application application :workload workload) keys)
+           keys)))
+
 (cl-defun lispm-kernel-submit (runtime job input &key (owner 0) (generation 0) (priority 0)
-                                       on-result (timeout lispm-kernel-request-timeout))
+                                       on-result (timeout lispm-kernel-request-timeout)
+                                       parent dependencies (cost 1) (retries 0) application workload)
   "Ask RUNTIME's kernel for JOB, a symbol, with INPUT; return the request's id.
 INPUT is made of integers, strings, plain symbols, lists and vectors.
 ON-RESULT is called with KIND and VALUE for each `chunk' the job emits,
@@ -366,9 +383,27 @@ then once with how the request ended: `success' and its result,
 seconds, the kernel being asked to cancel it; `lost' when the kernel
 exits first.  OWNER's requests of a GENERATION older than one submitted
 or superseded later are cancelled, and their callbacks hear nothing
-more.  Of PRIORITY, -100 to 100, a higher one runs first."
+more.  Of PRIORITY, -100 to 100, a higher one runs first.
+PARENT and DEPENDENCIES are earlier ids under the same owner and generation.
+COST reserves admission credits.  RETRIES applies to echo and read-file-range.
+These policies require the native :rmr-v2 capability."
   (unless (lispm-kernel-live-p runtime)
     (signal 'lispm-kernel-state-error '("The kernel is not running")))
+  (when (or application workload)
+    (unless (and (lispm-kernel-feature-p runtime :rmr-v3)
+                 (stringp application) (<= 1 (length application) 128)
+                 (string-match-p "\\`[A-Za-z0-9_.-]+\\'" application)
+                 (memq workload '(:interactive :foreground :compute :io :agent :index :maintenance)))
+      (signal 'lispm-kernel-state-error '("Invalid or unsupported RMR v3 context"))))
+  (unless (and (or (null parent) (natnump parent))
+               (proper-list-p dependencies) (<= (length dependencies) 64)
+               (cl-every #'natnump dependencies)
+               (integerp cost) (<= 1 cost 256) (integerp retries) (<= 0 retries 2)
+               (or (= retries 0) (memq job '(echo read-file-range))))
+    (signal 'lispm-kernel-wire-error '("Invalid native RMR policy")))
+  (when (and (or parent dependencies (/= cost 1) (> retries 0))
+             (not (lispm-kernel-feature-p runtime :rmr-v2)))
+    (signal 'lispm-kernel-state-error '("Native RMR v2 required for this policy")))
   (setq input (lispm-kernel--plain input))
   (unless (and (symbolp job) (lispm-kernel--wire-p job) (lispm-kernel--wire-p input))
     (signal 'lispm-kernel-wire-error
@@ -389,12 +424,23 @@ more.  Of PRIORITY, -100 to 100, a higher one runs first."
              (lispm-kernel-runtime-requests runtime))
     (condition-case error
         (lispm-kernel--send runtime `(submit ,id ,job ,input :owner ,owner :generation ,generation
-                                             :priority ,priority))
+                                             :priority ,priority
+                                             ,@(when (lispm-kernel-feature-p runtime :rmr-v2)
+                                                 (append
+                                                  (when (and timeout (> timeout 0) (<= timeout 86400))
+                                                    (list :ttl (ceiling (* timeout 1000))))
+                                                  (and application (list :application application
+                                                                         :workload workload))
+                                                  (and parent (list :parent parent))
+                                                  (and dependencies (list :dependencies dependencies))
+                                                  (and (/= cost 1) (list :cost cost))
+                                                  (and (> retries 0) (list :retries retries))))))
       ;; The kernel went away meanwhile: the request was never made.
       (error (remhash id (lispm-kernel-runtime-requests runtime))
              (signal (car error) (cdr error))))
     (when timeout
-      (lispm-kernel--arm-expiry runtime))
+      (when-let* ((pending (gethash id (lispm-kernel-runtime-requests runtime))))
+        (lispm-kernel--arm-expiry runtime (lispm-kernel--pending-deadline pending))))
     id))
 
 (defun lispm-kernel-cancel (runtime id)
@@ -422,13 +468,14 @@ Older requests of OWNER are cancelled, and their callbacks hear nothing more."
       (setf (lispm-kernel-runtime-waiters runtime) cell))
     (setf (lispm-kernel-runtime-waiters-tail runtime) cell)))
 
-(defun lispm-kernel--pop-waiter (runtime kind)
-  "Remove and return the oldest waiter for KIND in RUNTIME, or nil."
+(defun lispm-kernel--pop-waiter (runtime kind &optional exact)
+  "Remove and return the oldest waiter for KIND in RUNTIME, or nil.
+When EXACT is given, remove only that failed send, preserving reply order."
   (let ((prev nil)
         (cursor (lispm-kernel-runtime-waiters runtime))
         (found nil))
     (while (and cursor (not found))
-      (if (eq (caar cursor) kind)
+      (if (and (eq (caar cursor) kind) (or (not exact) (eq (car cursor) exact)))
           (progn
             (setq found (car cursor))
             (if prev
@@ -443,9 +490,18 @@ Older requests of OWNER are cancelled, and their callbacks hear nothing more."
 (defun lispm-kernel--ask (runtime kind form callback)
   "Send FORM to RUNTIME's kernel and pass the KIND reply tail to CALLBACK."
   (when (lispm-kernel-live-p runtime)
-    (lispm-kernel--enqueue-waiter runtime (cons kind callback))
-    (lispm-kernel--send runtime form)
-    t))
+    (let ((entry (cons kind callback)) sent)
+      (lispm-kernel--enqueue-waiter runtime entry)
+      (unwind-protect
+          (progn (lispm-kernel--send runtime form) (setq sent t))
+        (unless sent (lispm-kernel--pop-waiter runtime kind entry))))))
+
+(defun lispm-kernel-tasks (runtime callback)
+  "Send CALLBACK an asynchronous v3 snapshot without user data."
+  (unless (lispm-kernel-feature-p runtime :rmr-v3)
+    (signal 'lispm-kernel-state-error '("RMR v3 required")))
+  (lispm-kernel--ask runtime 'rmr-tasks '(rmr-tasks)
+                     (lambda (arguments) (funcall callback (car arguments)))))
 
 (defun lispm-kernel-stats (runtime callback)
   "Call CALLBACK with a plist of what RUNTIME's kernel holds and has done."
@@ -473,7 +529,27 @@ Older requests of OWNER are cancelled, and their callbacks hear nothing more."
 
 ;;;; Receiving
 
+(defvar lispm-kernel-event-byte-limit (* 32 1024 1024)
+  "Maximum unconsumed wire bytes per connection, including partial frames.")
+(defvar lispm-kernel-event-line-limit 65536
+  "Maximum queued complete frames per connection.")
+
 (defun lispm-kernel--filter (runtime string)
+  "Bound ingress before splitting STRING into frames for RUNTIME."
+  (unless (lispm-kernel-runtime-closed runtime)
+    (if (or (> (cl-incf (lispm-kernel-runtime-buffered-bytes runtime) (string-bytes string))
+               lispm-kernel-event-byte-limit)
+            (> (cl-incf (lispm-kernel-runtime-buffered-lines runtime) (cl-count ?\n string))
+               lispm-kernel-event-line-limit))
+        (progn
+          (setf (lispm-kernel-runtime-last-error runtime) '(overflow event-queue)
+                (lispm-kernel-runtime-incoming runtime) nil
+                (lispm-kernel-runtime-ready runtime) nil
+                (lispm-kernel-runtime-partial runtime) nil)
+          (lispm-kernel--abandon runtime))
+      (lispm-kernel--accept-frames runtime string))))
+
+(defun lispm-kernel--accept-frames (runtime string)
   "Queue the lines of STRING, output of RUNTIME's kernel, and schedule them."
   (unless (lispm-kernel-runtime-closed runtime)
     (let ((start 0) newline)
@@ -515,7 +591,10 @@ Older requests of OWNER are cancelled, and their callbacks hear nothing more."
   (unless (lispm-kernel-runtime-ready runtime)
     (setf (lispm-kernel-runtime-ready runtime) (nreverse (lispm-kernel-runtime-incoming runtime))
           (lispm-kernel-runtime-incoming runtime) nil))
-  (pop (lispm-kernel-runtime-ready runtime)))
+  (when-let* ((line (pop (lispm-kernel-runtime-ready runtime))))
+    (cl-decf (lispm-kernel-runtime-buffered-lines runtime))
+    (cl-decf (lispm-kernel-runtime-buffered-bytes runtime) (1+ (string-bytes line)))
+    line))
 
 (defun lispm-kernel--lines-p (runtime)
   "Return non-nil when RUNTIME has queued incoming or ready lines."
@@ -550,14 +629,15 @@ afterwards and rescheduling any remainder.  Never re-enters itself."
            (error (list 'unreadable (error-message-string error))))
     (`(hello . ,properties)
      (setf (lispm-kernel-runtime-hello runtime) properties)
-     (unless (eql (plist-get properties :protocol) lispm-kernel-protocol)
+     (if (eql (plist-get properties :protocol) lispm-kernel-protocol)
+         (lispm-kernel--call runtime (lispm-kernel-runtime-lifecycle runtime) runtime 'ready)
        (setf (lispm-kernel-runtime-last-error runtime)
              (format "the kernel speaks protocol %S, not %S"
                      (plist-get properties :protocol) lispm-kernel-protocol))
        (lispm-kernel--abandon runtime)))
     (`(chunk ,id ,data) (lispm-kernel--deliver runtime id 'chunk data nil))
     (`(done ,id ,status ,value) (lispm-kernel--deliver runtime id status value t))
-    (`(,(and kind (or 'stats 'pong)) . ,arguments)
+    (`(,(and kind (or 'stats 'pong 'rmr-tasks)) . ,arguments)
      (when-let* ((waiter (lispm-kernel--pop-waiter runtime kind)))
        (lispm-kernel--call runtime (cdr waiter) arguments)))
     ((and message
@@ -590,34 +670,54 @@ afterwards and rescheduling any remainder.  Never re-enters itself."
   (let ((pending (gethash id (lispm-kernel-runtime-requests runtime))))
     (when pending
       (when final
-        (remhash id (lispm-kernel-runtime-requests runtime)))
+        (remhash id (lispm-kernel-runtime-requests runtime))
+        (when (zerop (hash-table-count (lispm-kernel-runtime-requests runtime)))
+          (lispm-kernel--disarm runtime)))
       (when (lispm-kernel--current-p runtime pending)
         (lispm-kernel--call runtime (lispm-kernel--pending-callback pending) kind value)))))
 
-(defun lispm-kernel--arm-expiry (runtime)
-  "Check RUNTIME's deadlines every second while requests wait."
-  (unless (lispm-kernel-runtime-expiry-timer runtime)
-    (setf (lispm-kernel-runtime-expiry-timer runtime)
-          (run-at-time 1 1 #'lispm-kernel--expire runtime))))
+(defun lispm-kernel--disarm (runtime)
+  "Cancel only the request deadline alarm of RUNTIME."
+  (when-let* ((timer (lispm-kernel-runtime-expiry-timer runtime)))
+    (cancel-timer timer))
+  (setf (lispm-kernel-runtime-expiry-timer runtime) nil
+        (lispm-kernel-runtime-expiry-at runtime) nil))
 
-(defun lispm-kernel--expire (runtime)
-  "End RUNTIME's requests past their deadlines with `timeout', cancelling them."
-  (let ((now (float-time)) expired)
-    (maphash (lambda (id pending)
-               (let ((deadline (lispm-kernel--pending-deadline pending)))
-                 (when (and deadline (> now deadline))
-                   (push id expired))))
-             (lispm-kernel-runtime-requests runtime))
-    (dolist (id (sort expired #'<))
-      (lispm-kernel-cancel runtime id)
-      (lispm-kernel--deliver runtime id 'timeout nil t))
-    (when (and (lispm-kernel-runtime-expiry-timer runtime)
-               (zerop (hash-table-count (lispm-kernel-runtime-requests runtime))))
-      (cancel-timer (lispm-kernel-runtime-expiry-timer runtime))
-      (setf (lispm-kernel-runtime-expiry-timer runtime) nil))))
+(defun lispm-kernel--arm-expiry (runtime deadline)
+  "Move the single alarm earlier if DEADLINE precedes it in RUNTIME."
+  (let ((at (lispm-kernel-runtime-expiry-at runtime)))
+    (when (and deadline (or (not at) (< deadline at)))
+      (lispm-kernel--disarm runtime)
+      (setf (lispm-kernel-runtime-expiry-at runtime) deadline
+            (lispm-kernel-runtime-expiry-timer runtime)
+            (run-at-time (max 0 (- deadline (float-time))) nil
+                         #'lispm-kernel--expire runtime t)))))
+
+(defun lispm-kernel--expire (runtime &optional alarm)
+  "Settle expired requests in RUNTIME.  ALARM also handles early wakes.
+A normal dispatch slice does no table walk until the cached lower bound."
+  (when-let* ((at (lispm-kernel-runtime-expiry-at runtime))
+              (now (float-time))
+              ((or alarm (>= now at))))
+    (lispm-kernel--disarm runtime)
+    (let (expired next)
+      (maphash (lambda (id pending)
+                 (when-let* ((d (lispm-kernel--pending-deadline pending)))
+                   (cond ((<= d now) (push id expired))
+                         ((or (not next) (< d next)) (setq next d)))))
+               (lispm-kernel-runtime-requests runtime))
+      ;; Arm before callbacks, which may stop the runtime or submit new work.
+      (lispm-kernel--arm-expiry runtime next)
+      (dolist (id (sort expired #'<))
+        (when (gethash id (lispm-kernel-runtime-requests runtime))
+          (condition-case err (lispm-kernel-cancel runtime id)
+            (error (setf (lispm-kernel-runtime-last-error runtime) err)))
+          (lispm-kernel--deliver runtime id 'timeout nil t))))))
 
 (defun lispm-kernel--abandon (runtime)
   "End every request of RUNTIME with `lost': its kernel will not answer."
+  (setf (lispm-kernel-runtime-closed runtime) t)
+  (setq lispm-kernel--runtimes (delq runtime lispm-kernel--runtimes))
   (unless (lispm-kernel-runtime-last-error runtime)
     (setf (lispm-kernel-runtime-last-error runtime) (lispm-kernel-runtime-exited runtime)))
   (unless (lispm-kernel-runtime-exited runtime)
@@ -637,7 +737,10 @@ afterwards and rescheduling any remainder.  Never re-enters itself."
     (when (process-live-p stderr)
       ;; What it said last, read before its pipe goes.
       (accept-process-output stderr 0 nil t)
-      (delete-process stderr))))
+      (delete-process stderr)))
+  (let ((observer (lispm-kernel-runtime-lifecycle runtime)))
+    (setf (lispm-kernel-runtime-lifecycle runtime) nil)
+    (lispm-kernel--call runtime observer runtime 'lost)))
 
 (provide 'lispm-kernel)
 ;;; lispm-kernel.el ends here

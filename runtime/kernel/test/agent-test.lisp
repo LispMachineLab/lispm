@@ -366,6 +366,7 @@
 (deftest agent-socket-server-reconnect-preserves-actors ()
   (let* ((sock-path (format nil "/tmp/lk-test-~D-~D.sock"
                             (sb-posix:getpid) (random 100000)))
+         (start-error nil)
          (ready-gate (sb-concurrency:make-gate :name "sock-ready" :open nil))
            (srv (start-mock-http-server
                  (lambda (_body stream)
@@ -385,15 +386,19 @@
            (server-thread
              (sb-thread:make-thread
               (lambda ()
-                (lispm-kernel:run-socket-server
+                (handler-case (lispm-kernel:run-socket-server
                  sock-path
                  :on-ready (lambda (_p)
                              (declare (ignore _p))
-                             (sb-concurrency:open-gate ready-gate))))
+                             (sb-concurrency:open-gate ready-gate)))
+                  (error (e)
+                    (setf start-error e)
+                    (sb-concurrency:open-gate ready-gate))))
               :name "test-sock-server")))
       (unwind-protect
            (progn
              (is (sb-concurrency:wait-on-gate ready-gate :timeout 5))
+             (when start-error (error start-error))
              (let ((url (format nil "http://127.0.0.1:~D/v1/messages" (mock-http-server-port srv))))
                ;; Client 1 starts an agent turn, receives hello + session-ready, then detaches
                (let ((c1 (make-instance 'sb-bsd-sockets:local-socket :type :stream)))
@@ -611,16 +616,19 @@
   ;; Socket server refuses overwriting an active bound socket
   (let* ((sock-path (format nil "/tmp/lk-dup-~D-~D.sock"
                             (sb-posix:getpid) (random 100000)))
+         (start-error nil)
          (gate (sb-concurrency:make-gate :name "dup-ready" :open nil))
          (srv-thread (sb-thread:make-thread
                       (lambda ()
-                        (lispm-kernel:run-socket-server
+                        (handler-case (lispm-kernel:run-socket-server
                          sock-path
-                         :on-ready (lambda (_p) (declare (ignore _p)) (sb-concurrency:open-gate gate))))
+                         :on-ready (lambda (_p) (declare (ignore _p)) (sb-concurrency:open-gate gate)))
+                          (error (e) (setf start-error e) (sb-concurrency:open-gate gate))))
                       :name "dup-sock-srv")))
     (unwind-protect
          (progn
            (is (sb-concurrency:wait-on-gate gate :timeout 5))
+           (when start-error (error start-error))
            (signals lispm-kernel:message-error
              (lispm-kernel:run-socket-server sock-path))
            (let ((c (make-instance 'sb-bsd-sockets:local-socket :type :stream)))

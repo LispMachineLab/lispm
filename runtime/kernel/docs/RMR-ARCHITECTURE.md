@@ -1,0 +1,23 @@
+# Architecture and audit
+
+## Provenance
+
+On 2026-12-15 in Bangkok the GitHub main commit of https://github.com/LispMachineLab/lispm was 0c11a3a5ce3f2e6dd565304c4606b0e41c8c5614 (0.29.2), tree 91b4ae7cd48b26f81efb10ef0ff02662a7e9a6f0. Git DNS was unavailable in the shell. We verified the supplied tree against GitHub and fetched the actual shallow commit from the local installation into a separate working repository. The preceding preview was inspected for its bounded queue, process cancellation and recovery tests. Its Python supervisor, Qt shell, bundles and added native summary job are absent from this branch.
+
+## Unchanged host
+
+desktop/early-init.el and desktop/init.el initialize the original installer, dependencies, setup, user file and Emacs server. desktop/lisp/lispm-desktop-kernel.el already registers lispm-desktop-kernel--schedule with the frame clock. lispm-kernel-dispatch handles incoming lines in slices and yields to pending input. The existing session cache and restart delay live in lispm-kernel-desktop.el. lispm-kernel-sessions.el already submits scan-sessions. lispm-kernel-exec.el handles execution, search, HTTP and model streaming. lispm-kernel-package.el delegates eligible downloads. Replacing these paths wholesale would risk changing fallbacks, callbacks and shared live state.
+
+In src/runtime.lisp the scheduler owns request tables, generations, class queues, idle workers and outbox state. Work queues age priorities every 50 ms. submit-in-state enforces global and owner limits. Cancellation tokens and checkpoint implement cooperative stops. src/main.lisp advertises limits and configurable worker counts. src/exec.lisp and reactor.lisp handle child processes and stream credit. The tested SBCL 2.6.9 sidecar advertised 2 CPU workers, 4 I/O workers, 128 reactor slots, 256 active requests, 64 per owner and 262144 bytes of stream credit. Darwin or Linux preempts processes and threads. Priority affects queued work only. No Lisp thread is forcibly interrupted.
+
+## Changes to the normal path
+
+The old lispm-kernel--expire walked every pending request after each dispatch and also ran a repeating one-second timer. A quiet 50 ms deadline could wait a full second. The new runtime caches a conservative lower bound and has one one-shot alarm. Inserting an earlier deadline moves the alarm. A completed earliest request can cause a harmless early wake, and empty tables disarm immediately. Normal slices skip the table walk until due. On expiry the code schedules the next alarm before callbacks, preserving callback-driven submission and shutdown. Pending IDs are settled in ascending order. Control sends remove their own waiter on failure even when a previous reply of the same kind is outstanding.
+
+## Managed path
+
+A registered name maps to an owned kernel with a private lifecycle observer. Idle → starting → ready follows admission and the protocol-1 hello. Service loss marks submitted work lost. Unsent work remains queued for replacement unless its deadline expires, a dependency fails, or the breaker opens. The pump checks process liveness as well as service state so an exit between dispatch and sentinel cannot immediately consume queued work. There is a five-second startup deadline. Backoff doubles from 250 ms to a maximum of 60 seconds. Three retries by default precede the open state. Surviving 30 seconds resets the failure streak on the next loss. No periodic probes run. Use lispm-rmr-probe for a deadline-bounded availability check.
+
+Admission uses explicit numeric owners and costs. Dependency edges reference prior IDs only. Parentage controls cancellation, independently of dependency ordering. Queue and running deadlines share one end-to-end budget. Each queued task has a cancellable timer. Once dispatched it uses the underlying shared deadline alarm. Eligibility is recalculated on events. Scores combine priority, elapsed tenths of seconds and a bounded urgency boost. Stable sorting favors older equal scores. Owner and I/O limits allow unrelated tasks through. A task waiting for cost units reserves the remaining budget to prevent endless bypass. At most eight starts occur per pump. A bounded scan and sort trades very small queue sizes for simple dependency handling. Only a managed service pays these costs.
+
+A crash-loop test uses an immediately exiting disposable command. The recovery test disconnects a live owned process after a request is in flight and verifies that the next job runs exactly once. User callbacks receive final status after bookkeeping. History and logs retain no job payloads. Reports are in rmr-results.

@@ -173,7 +173,14 @@ Prefers `lispm-kernel-desktop-program', else `lispm-kernel-program-file'."
 
 (defun lispm-kernel-desktop--start-runtime (program)
   "Run PROGRAM as the agents' kernel."
-  (setq lispm-kernel-desktop--runtime (lispm-kernel-start program)))
+  (setq lispm-kernel-desktop--runtime
+        (if-let* ((socket (getenv "LISPM_RMR_SOCKET"))
+                  ((not (string-empty-p socket))))
+            (let ((rt (lispm-kernel-connect socket)))
+              ;; A persistent peer may remember IDs from an earlier connection.
+              (setf (lispm-kernel-runtime-next-id rt) (car (time-convert nil 1000000)))
+              rt)
+          (lispm-kernel-start program))))
 
 (defun lispm-kernel-desktop--restart-delay ()
   "Return backoff seconds before restarting an early-exiting local kernel.

@@ -133,7 +133,7 @@ Return the request's id, or nil when the kernel is not running."
       (if (not (lispm-kernel-live-p runtime))
           (progn (fail 'kernel-not-running) nil)
         (condition-case error
-            (lispm-kernel-submit runtime 'scan-sessions
+            (lispm-kernel-submit-workload runtime "org.lispm.sessions" :index 'scan-sessions
                                  `(:agent ,agent :root ,(lispm-kernel-local-path (expand-file-name root))
                                           ,@(and index
                                                  (lispm-kernel-same-host-p runtime index)
