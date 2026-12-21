@@ -494,38 +494,50 @@ When EXACT is given, remove only that failed send, preserving reply order."
 (defvar lispm-kernel-event-line-limit 65536
   "Maximum queued complete frames per connection.")
 
+(defun lispm-kernel--overflow (runtime)
+  "Record an ingress overflow on RUNTIME and defer abandonment to dispatch."
+  (setf (lispm-kernel-runtime-last-error runtime) '(overflow event-queue)
+        (lispm-kernel-runtime-exited runtime) '(overflow event-queue)
+        (lispm-kernel-runtime-exited-at runtime) (float-time)
+        (lispm-kernel-runtime-incoming runtime) nil
+        (lispm-kernel-runtime-ready runtime) nil
+        (lispm-kernel-runtime-partial runtime) nil
+        (lispm-kernel-runtime-buffered-bytes runtime) 0
+        (lispm-kernel-runtime-buffered-lines runtime) 0)
+  (lispm-kernel--schedule runtime))
+
 (defun lispm-kernel--filter (runtime string)
   "Bound ingress before splitting STRING into frames for RUNTIME."
-  (unless (lispm-kernel-runtime-closed runtime)
-    (if (or (> (cl-incf (lispm-kernel-runtime-buffered-bytes runtime) (string-bytes string))
-               lispm-kernel-event-byte-limit)
-            (> (cl-incf (lispm-kernel-runtime-buffered-lines runtime) (cl-count ?\n string))
-               lispm-kernel-event-line-limit))
-        (progn
-          (setf (lispm-kernel-runtime-last-error runtime) '(overflow event-queue)
-                (lispm-kernel-runtime-incoming runtime) nil
-                (lispm-kernel-runtime-ready runtime) nil
-                (lispm-kernel-runtime-partial runtime) nil
-                (lispm-kernel-runtime-buffered-bytes runtime) 0
-                (lispm-kernel-runtime-buffered-lines runtime) 0)
-          (lispm-kernel--abandon runtime))
+  (unless (or (lispm-kernel-runtime-closed runtime)
+              (lispm-kernel-runtime-exited runtime))
+    (if (> (cl-incf (lispm-kernel-runtime-buffered-bytes runtime) (string-bytes string))
+           lispm-kernel-event-byte-limit)
+        (lispm-kernel--overflow runtime)
       (lispm-kernel--accept-frames runtime string))))
 
 (defun lispm-kernel--accept-frames (runtime string)
   "Queue the lines of STRING, output of RUNTIME's kernel, and schedule them."
-  (unless (lispm-kernel-runtime-closed runtime)
-    (let ((start 0) newline)
-      (while (setq newline (string-search "\n" string start))
-        (let ((piece (substring string start newline)))
-          (push (if (lispm-kernel-runtime-partial runtime)
-                    (prog1 (apply #'concat (nreverse (cons piece (lispm-kernel-runtime-partial runtime))))
-                      (setf (lispm-kernel-runtime-partial runtime) nil))
-                  piece)
-                (lispm-kernel-runtime-incoming runtime)))
-        (setq start (1+ newline)))
-      (when (< start (length string))
-        (push (substring string start) (lispm-kernel-runtime-partial runtime))))
-    (lispm-kernel--schedule runtime)))
+  (unless (or (lispm-kernel-runtime-closed runtime)
+              (lispm-kernel-runtime-exited runtime))
+    (let ((start 0)
+          (overflow nil)
+          newline)
+      (while (and (not overflow) (setq newline (string-search "\n" string start)))
+        (if (> (cl-incf (lispm-kernel-runtime-buffered-lines runtime))
+               lispm-kernel-event-line-limit)
+            (setq overflow t)
+          (let ((piece (substring string start newline)))
+            (push (if (lispm-kernel-runtime-partial runtime)
+                      (prog1 (apply #'concat (nreverse (cons piece (lispm-kernel-runtime-partial runtime))))
+                        (setf (lispm-kernel-runtime-partial runtime) nil))
+                    piece)
+                  (lispm-kernel-runtime-incoming runtime)))
+          (setq start (1+ newline))))
+      (if overflow
+          (lispm-kernel--overflow runtime)
+        (when (< start (length string))
+          (push (substring string start) (lispm-kernel-runtime-partial runtime)))
+        (lispm-kernel--schedule runtime)))))
 
 (defun lispm-kernel--sentinel (runtime process)
   "Note that RUNTIME's kernel PROCESS has exited."
@@ -654,6 +666,16 @@ afterwards and rescheduling any remainder.  Never re-enters itself."
             (run-at-time (max 0 (- deadline (float-time))) nil
                          #'lispm-kernel--expire runtime t)))))
 
+(defun lispm-kernel--earliest-deadline (runtime)
+  "Return the earliest pending deadline in RUNTIME, or nil."
+  (let (earliest)
+    (maphash (lambda (_id pending)
+               (when-let* ((d (lispm-kernel--pending-deadline pending)))
+                 (when (or (not earliest) (< d earliest))
+                   (setq earliest d))))
+             (lispm-kernel-runtime-requests runtime))
+    earliest))
+
 (defun lispm-kernel--expire (runtime &optional alarm)
   "Settle expired requests in RUNTIME.  ALARM also handles early wakes.
 A normal dispatch slice does no table walk until the cached lower bound."
@@ -661,7 +683,7 @@ A normal dispatch slice does no table walk until the cached lower bound."
               (now (float-time))
               ((or alarm (>= now at))))
     (lispm-kernel--disarm runtime)
-    (let (expired next)
+    (let (expired next (settled-all nil))
       (maphash (lambda (id pending)
                  (when-let* ((d (lispm-kernel--pending-deadline pending)))
                    (cond ((<= d now) (push id expired))
@@ -669,11 +691,16 @@ A normal dispatch slice does no table walk until the cached lower bound."
                (lispm-kernel-runtime-requests runtime))
       ;; Arm before callbacks, which may stop the runtime or submit new work.
       (lispm-kernel--arm-expiry runtime next)
-      (dolist (id (sort expired #'<))
-        (when (gethash id (lispm-kernel-runtime-requests runtime))
-          (condition-case err (lispm-kernel-cancel runtime id)
-            (error (setf (lispm-kernel-runtime-last-error runtime) err)))
-          (lispm-kernel--deliver runtime id 'timeout nil t))))))
+      (unwind-protect
+          (progn
+            (dolist (id (sort expired #'<))
+              (when (gethash id (lispm-kernel-runtime-requests runtime))
+                (condition-case err (lispm-kernel-cancel runtime id)
+                  (error (setf (lispm-kernel-runtime-last-error runtime) err)))
+                (lispm-kernel--deliver runtime id 'timeout nil t)))
+            (setq settled-all t))
+        (unless (or settled-all (lispm-kernel-runtime-closed runtime))
+          (lispm-kernel--arm-expiry runtime (lispm-kernel--earliest-deadline runtime)))))))
 
 (defun lispm-kernel--abandon (runtime)
   "End every request of RUNTIME with `lost': its kernel will not answer."
@@ -688,10 +715,25 @@ A normal dispatch slice does no table walk until the cached lower bound."
     (dolist (id (sort ids #'<))
       (lispm-kernel--deliver runtime id 'lost nil t)))
   (setf (lispm-kernel-runtime-waiters runtime) nil
-        (lispm-kernel-runtime-waiters-tail runtime) nil)
+        (lispm-kernel-runtime-waiters-tail runtime) nil
+        (lispm-kernel-runtime-incoming runtime) nil
+        (lispm-kernel-runtime-ready runtime) nil
+        (lispm-kernel-runtime-partial runtime) nil
+        (lispm-kernel-runtime-buffered-bytes runtime) 0
+        (lispm-kernel-runtime-buffered-lines runtime) 0)
   (lispm-kernel--cancel-timers runtime)
-  (when (process-live-p (lispm-kernel-runtime-process runtime))
-    (delete-process (lispm-kernel-runtime-process runtime)))
+  (let ((proc (lispm-kernel-runtime-process runtime)))
+    (when (process-live-p proc)
+      (set-process-filter proc #'ignore)
+      (set-process-sentinel proc #'ignore)
+      (if (lispm-kernel-runtime-socket-path runtime)
+          (delete-process proc)
+        ;; Give a locally owned kernel a bounded window to shut down cleanly.
+        (ignore-errors (lispm-kernel--send runtime '(quit)))
+        (run-at-time 1 nil (lambda (p)
+                             (when (process-live-p p)
+                               (delete-process p)))
+                     proc))))
   (let ((stderr (lispm-kernel-runtime-stderr runtime)))
     (when (process-live-p stderr)
       ;; What it said last, read before its pipe goes.

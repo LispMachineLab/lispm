@@ -480,6 +480,30 @@ When URGENT is nil and outbox is full, keep buffered text and retry on room hook
 
 ;;;; Snapshot, resync, cancellation & command handlers
 
+(defparameter *agent-snapshot-tools-max-chars* (* 8 1024 1024)
+  "Maximum total result characters retained in a single `:completed-tools' snapshot.")
+
+(defun agent-bound-snapshot-tools (completed-tools-newest-first)
+  "Return chronological completed tool summaries bounded by `*agent-snapshot-tools-max-chars*'."
+  (let ((budget *agent-snapshot-tools-max-chars*)
+        (kept '()))
+    (dolist (entry completed-tools-newest-first)
+      (let* ((res (getf entry :result))
+             (len (if (stringp res) (length res) 0)))
+        (cond
+          ((<= len budget)
+           (decf budget len)
+           (push entry kept))
+          ((null kept)
+           ;; Always retain at least the newest tool entry, truncated to budget.
+           (let ((copy (copy-list entry)))
+             (when (stringp res)
+               (setf (getf copy :result) (subseq res 0 (min len budget))))
+             (push copy kept))
+           (return))
+          (t (return)))))
+    kept))
+
 (defun agent-build-snapshot (mgr actor &optional since-seq)
   "Construct a complete reconnect/resync plist for ACTOR."
   (agent-coalescer-flush mgr actor :urgent t)
@@ -526,7 +550,7 @@ When URGENT is nil and outbox is full, keep buffered text and retry on room hook
                             :tools (agent-resync-log-last-stream-tools log)))
           :pending-effects (nreverse pending-effects)
           :pending-approvals (nreverse pending-approvals)
-          :completed-tools (reverse (agent-resync-log-completed-tools log))
+          :completed-tools (agent-bound-snapshot-tools (agent-resync-log-completed-tools log))
           :completed-turns (reverse (agent-resync-log-completed-turns log))
           :events recent-events)))
 
