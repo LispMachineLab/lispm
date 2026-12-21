@@ -1,0 +1,1 @@
+{"schema":1,"id":"org.lispm.textedit","name":"TextEdit","version":"1.0.0","runtime":"elisp","entry":"Contents/main.el","extensions":["txt","md"],"capabilities":["support-write"]}

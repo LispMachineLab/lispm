@@ -1,0 +1,2 @@
+# Freeze pending
+Start with Acceptance.md, Ownership.md and Performance.md. Confirm unrestricted native cold startup, session recovery and actual AppKit input. Resolve remaining settings writers, dynamic desktop parity, stale projections, native global coordination and optional callbacks before freeze. Preserve original renderer and loader. Keep Toolkit and Developer Studio changes deferred. No license changes. See runtime/lds/rc/LICENSE-AUDIT.md for inherited distribution constraints.

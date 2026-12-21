@@ -1,0 +1,2 @@
+# RMR IV engineering review
+Start LispM.command runs launch.py and Session. The supervisor owns the original desktop, optional editor, application runtime and restartable broker host. The latter owns LDS, desktop service and worker kernel. Process boundaries use Unified IPC v1 and the existing native adapter. The original desktop init directory, AppKit and keymaps remain authoritative for presentation. No production viewer, no kernel changes. Admission leases coordinate dispatch across cooperating kernels and do not enforce CPU or RAM limits.

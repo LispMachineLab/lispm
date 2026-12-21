@@ -1,0 +1,98 @@
+;;; frames.el --- Native presentation ownership -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+(require 'cl-lib)
+(defvar iv-frame-serial 0)
+(defun iv-frame-snapshot ()
+  (let ((z 0) rows)
+    (when (display-graphic-p)
+      (dolist (f (reverse (seq-take (or (frame-list-z-order) (frame-list)) 48)))
+        (when (and (frame-live-p f) (not (frame-parameter f 'iv-control)))
+          (unless (frame-parameter f 'iv-surface)
+            (set-frame-parameter f 'iv-surface
+              (format "f%d.%d" (emacs-pid) (cl-incf iv-frame-serial))))
+          (let ((pos (frame-position f)))
+            (push (list :id (frame-parameter f 'iv-surface)
+                        :title (format "%.120s" (or (frame-parameter f 'iv-application)
+                                                    (frame-parameter f 'lispm-desktop-window-kind)
+                                                    iv-session-role))
+                        :x (car pos) :y (cdr pos) :z (cl-incf z)
+                        :width (frame-pixel-width f) :height (frame-pixel-height f)
+                        :visible (if (eq t (frame-visible-p f)) t :false)
+                        :focused (if (eq t (frame-focus-state f)) t :false)) rows)))))
+    (vconcat rows)))
+;; Buffer identity survives a view being detached and bound again.
+(defvar-local iv-document-id nil)
+(defvar-local iv-document-owner nil)
+(defvar-local iv-document-change-timer nil)
+(defvar iv-document-changed-hook nil)
+(defun iv-editor-surface (window buffer)
+  "Attach a live buffer to an application-owned Emacs window."
+  (unless (and (window-live-p window) (buffer-live-p buffer)
+               (not (window-minibuffer-p window))
+               (equal (frame-parameter (window-frame window) 'iv-application)
+                      (bound-and-true-p lispm-lapp-id))
+               (bound-and-true-p lispm-lapp-id)
+               (gethash lispm-lapp-id lispm-lapp--instances))
+    (user-error "Invalid application window or owner"))
+  (with-current-buffer buffer
+    (when (and iv-document-owner (not (equal iv-document-owner lispm-lapp-id)))
+      (user-error "Document already owned"))
+    (setq iv-document-owner lispm-lapp-id
+          iv-document-id (or iv-document-id (format "%d-%d" (emacs-pid) (cl-incf iv-frame-serial))))
+    (add-hook 'after-change-functions #'iv-document-changed nil t)
+    (add-hook 'after-save-hook #'iv-document-changed nil t))
+  (set-window-buffer window buffer)
+  window)
+(defun iv-frame-apply (commands)
+  (mapc (lambda (cmd)
+          (when-let* ((f (cl-find (plist-get cmd :id) (frame-list)
+                                  :key (lambda (frame) (frame-parameter frame 'iv-surface))
+                                  :test #'equal))
+                      ((< (float-time) (plist-get cmd :until))))
+            (condition-case err
+                (pcase (plist-get cmd :action)
+                  ("move" (set-frame-position f (plist-get cmd :x) (plist-get cmd :y)))
+                  ("resize" (set-frame-size f (plist-get cmd :width) (plist-get cmd :height) t))
+                  ("focus" (select-frame-set-input-focus f))
+                  ("minimize" (iconify-frame f))
+                  ("restore" (make-frame-visible f)))
+              (error (message "LDS frame action failed %s" err)))))
+        commands))
+
+(defun iv-document-state (buffer)
+  (with-current-buffer buffer
+    (unless iv-document-id (user-error "Buffer is not attached"))
+    (list :id iv-document-id :owner iv-document-owner
+          :revision (buffer-chars-modified-tick) :modified (buffer-modified-p)
+          :mode major-mode :point (point)
+          :selection (when (use-region-p) (cons (region-beginning) (region-end))))))
+(defun iv-document-changed (&rest _)
+  (unless (timerp iv-document-change-timer)
+    (setq iv-document-change-timer
+          (run-at-time .04 nil
+            (lambda (buf)
+              (when (buffer-live-p buf)
+                (with-current-buffer buf
+                  (setq iv-document-change-timer nil)
+                  (run-hook-with-args 'iv-document-changed-hook (iv-document-state buf)))))
+            (current-buffer)))))
+(defun iv-document-operation (window id revision operation)
+  "Apply a checked local operation. Input remains under the buffer's own keymaps."
+  (unless (window-live-p window) (user-error "View closed"))
+  (with-selected-window window
+    (unless (and id (equal id iv-document-id)
+                 (equal (frame-parameter nil 'iv-application) iv-document-owner)
+                 (gethash iv-document-owner lispm-lapp--instances)
+                 (equal revision (buffer-chars-modified-tick)))
+      (user-error "Stale document or owner"))
+    (pcase operation
+      ('focus (select-frame-set-input-focus (selected-frame)))
+      ('save (call-interactively #'save-buffer))
+      ('undo (undo-only 1))
+      ('redo (undo-redo 1))
+      (_ (user-error "Unknown document operation")))
+    (iv-document-state (current-buffer))))
+;; Changing a major mode (including set-visited-file-name) resets locals.
+(dolist (var '(iv-document-id iv-document-owner iv-document-change-timer))
+  (put var 'permanent-local t))
+(put 'iv-document-changed 'permanent-local-hook t)

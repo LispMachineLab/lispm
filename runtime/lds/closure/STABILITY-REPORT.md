@@ -1,0 +1,2 @@
+# Faults and load
+Initial soak failed when clang could not change directory (Bad address). Cause unresolved. Retry 93.336 seconds, 23 rounds, 322 tasks, zero task errors/timeouts, 1093 batches. ps denied. No whole-session RAM or leak conclusion. Private desktop and LDS recovery observed at 362.54 and 920.16 ms respectively. Host restart plus fresh open took 1676.67 ms in the focused test. Batch suspension exercised Finder and workers. SVG input through decode p50/p95/p99 2.586/3.927/4.109 ms, not presentation. See raw logs for additional run with progress reporting.

@@ -1,0 +1,16 @@
+;;; cold.el --- Standalone Desktop Service rendering job -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+(require 'lispm-desktop)
+(require 'lispm-desktop-settings)
+(load (expand-file-name "export.el" (file-name-directory load-file-name)) nil t)
+(setq user-emacs-directory (expand-file-name "desktop/" (getenv "LISPM_IV_ROOT")))
+(setq custom-file (expand-file-name "custom.el" user-emacs-directory))
+(when (and (not (getenv "LISPM_LDS_TEST")) (file-readable-p custom-file))
+  (load custom-file nil t))
+(unless (bound-and-true-p lispm-desktop-look) (lispm-desktop-set-look 'platinum))
+(lispm-desktop-setup-apps)
+(lispm-desktop-setup-desktop)
+(lispm-desktop-setup-finder)
+(lispm-desktop-settings--define-apps)
+(let ((scene (lispm-lds-scene 1024 720)))
+  (princ (json-serialize scene :null-object nil)))

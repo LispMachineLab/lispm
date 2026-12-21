@@ -1,0 +1,2 @@
+# Review pending
+Keep Toolkit work deferred. Read Acceptance.md, Ownership.md and Performance.md here before historical RC reports. First validate actual macOS window commands, settings persistence and original lambda actions with the editor absent. Resolve remaining publisher dependency, shared preference ownership, global focus, native input routing and optional package callbacks. Confirm service continuity with real sockets, save prompts, watchdog and long-run resource accounting before freeze. No scheduler, desktop backend, manifest or runtime replacement.

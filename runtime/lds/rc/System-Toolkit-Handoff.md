@@ -1,0 +1,4 @@
+# System Toolkit review boundary
+Do not start Toolkit development until remaining acceptance gates have been reviewed. Use existing .lapp schema, authorization/digest, runtime selector and owner APIs, Unified IPC v1 and LDS scene APIs described in RMR-IV-Architecture.md. No new toolkit implementation in this revision.
+
+Next: unrestricted macOS native acceptance including 60s suspension and real filesystem integration; independently exercise original Apps panel, global System Settings and System Menu operations. Close remaining primary dependencies without replacing the desktop; verify real save prompts, process cleanup and 24h stress; profile only measured bottlenecks. Record physical footprint separate from summed RSS. Revisit architecture freeze only after those failures/gaps are resolved. Emacs 32 explicitly deferred.

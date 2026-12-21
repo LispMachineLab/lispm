@@ -1,0 +1,123 @@
+;;; windows.el --- Window ownership for retained surfaces -*- lexical-binding: t; -*-
+;; SPDX-License-Identifier: AGPL-3.0-or-later
+(require 'cl-lib)
+(require 'xml)
+(cl-defstruct lds-slot id window buffer stamp scene (seq 0))
+(defvar lds-slots nil)
+(defvar lds-counter 0)
+(defvar lds-index 0)
+(defvar lds-current nil)
+(defvar lds-layout nil)
+
+(defun lds-finder-layer (item x y active)
+  (let* ((icon (lispm-finder--icon-name lispm-finder--directory item))
+         (image (get-text-property 0 'display (lispm-finder--icon icon active)))
+         (svg (and (eq (car-safe image) 'image) (plist-get (cdr image) :data)))
+         (size lispm-finder-icon-size)
+         (label (lispm-finder--sanitize-label (car item))))
+    (format "<g transform='translate(%d %d)'>%s%s<text y='%d' text-anchor='middle' fill='%s' font-size='12'>%s</text></g>"
+            x y (if svg (format "<image x='-%d' width='%d' height='%d' xlink:href='data:image/svg+xml;base64,%s'/>"
+                                (/ size 2) size size (base64-encode-string (encode-coding-string svg 'utf-8) t)) "")
+            (if active (format "<rect x='-%d' y='%d' width='%d' height='17'/>"
+                               (/ lispm-finder-cell-width 2) size lispm-finder-cell-width) "")
+            (+ 13 size) (if active "white" "black") (xml-escape-string label))))
+
+(defun lds-folder (w h)
+  (let* ((cols (max 1 lispm-finder--columns))
+         (items lispm-finder--items) (names (mapcar #'car items))
+         (cell lispm-finder-cell-width) (row (+ 32 lispm-finder-icon-size)))
+    (when (<= (length items) 128)
+      (list :width w :height h
+            :prefix (format "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' width='%d' height='%d'><rect width='100%%' height='100%%' fill='white'/>" w h)
+            :suffix "</svg>"
+            :icons (vconcat
+                    (cl-loop for item in items for i from 0
+                             for l = (lispm-finder--cell-left (% i cols))
+                             for x = (+ l (/ cell 2)) for y = (+ 12 (* row (/ i cols)))
+                             collect (vector (car item) (vector l y (+ l cell) (+ y row))
+                                             (lds-finder-layer item x y nil) (lds-finder-layer item x y t))))
+            :steps (vconcat
+                    (cl-loop for i from -1 below (length items)
+                             collect (vconcat (mapcar (lambda (step)
+                                                       (nth (max 0 (min (1- (length names))
+                                                                        (if (< i 0) 0 (+ i step)))) names))
+                                                     (list 1 -1 cols (- cols))))))))))
+
+(defun lds-window-stamp (win)
+  (list (window-body-width win t) (1- (window-body-height win t))
+        (if (derived-mode-p 'lispm-finder-mode) (buffer-modified-tick) lispm-desktop--image) (if (derived-mode-p 'lispm-finder-mode)
+                                   lispm-finder--selected lispm-desktop--selected)))
+
+(defun lds-scan ()
+  (let (slots visible focus)
+    (dolist (frame (frame-list))
+      (dolist (win (window-list frame 'no-minibuf))
+        (let ((buf (window-buffer win)))
+          (when (and (< (length slots) (if (getenv "LISPM_SERVICE_DESKTOP") 7 8))
+                     (or (and (not (getenv "LISPM_SERVICE_DESKTOP")) (eq buf (lispm-desktop-buffer)))
+                         (with-current-buffer buf (and (derived-mode-p 'lispm-finder-mode)
+                                                       (not (bound-and-true-p lispm-finder--choosing))
+                                                       (<= (length lispm-finder--items) 128)))))
+            (let* ((slot (or (cl-find-if (lambda (s) (and (eq win (lds-slot-window s))
+                                                          (eq buf (lds-slot-buffer s)))) lds-slots)
+                             (make-lds-slot :window win :buffer buf :id (format "w%d" (cl-incf lds-counter)))))
+                   (id (lds-slot-id slot)))
+              (push slot slots)
+              (when (eq t (frame-visible-p frame))
+                (push id visible)
+                (when (eq win (selected-window)) (setq focus id))))))))
+    (setq lds-slots slots)
+    (let ((base (when (getenv "LISPM_SERVICE_DESKTOP") '("desktop"))))
+      (list :method "sync" :keys (vconcat base (mapcar #'lds-slot-id slots))
+          :visible (vconcat base visible) :focus (or focus (car base))))))
+
+(defun lds-windows-update ()
+  (let ((layout (lds-scan)))
+    (cond
+     ((not (equal layout lds-layout))
+      (setq lds-current nil)
+      (when (lds-send layout) (setq lds-layout layout)))
+     (lds-slots
+      (let* ((slot (nth (% (cl-incf lds-index) (length lds-slots)) lds-slots))
+             (win (lds-slot-window slot)) (id (lds-slot-id slot)))
+        (setq lds-current slot)
+        (when (eq t (frame-visible-p (window-frame win)))
+          (with-selected-window win
+            (let* ((stamp (lds-window-stamp win)) (key (nth 3 stamp)))
+              (if (and (lds-slot-scene slot) (equal stamp (lds-slot-stamp slot)))
+                  (lds-send (list :method "pulse" :surface id :scene (lds-slot-scene slot)))
+                (when-let* ((drawing (if (derived-mode-p 'lispm-finder-mode)
+                                         (lds-folder (car stamp) (cadr stamp))
+                                       (lispm-lds-capture win))))
+                  (when (lds-send (list :method "install" :surface id :drawing drawing
+                                        :selected (if (and key (symbolp key)) (symbol-name key) key)))
+                    (setf (lds-slot-stamp slot) stamp))))))))))))
+
+(defun lds-windows-receive (row elapsed)
+  (let* ((slot lds-current) (name (plist-get row :selected))
+         (scene (plist-get row :scene)) (seq (plist-get row :sequence))
+         (time (float-time)))
+    (when (and slot (equal (lds-slot-id slot) (plist-get row :surface)))
+      (unless (equal scene (lds-slot-scene slot))
+        (setf (lds-slot-scene slot) scene (lds-slot-seq slot) 0)
+        (setq lds-layout nil))
+      (when (> seq (lds-slot-seq slot))
+        (setf (lds-slot-seq slot) seq)
+        (run-at-time
+         0 nil
+         (lambda ()
+           (let ((win (lds-slot-window slot)))
+             (when (and (memq slot lds-slots) (window-live-p win)
+                        (eq (window-buffer win) (lds-slot-buffer slot))
+                        (equal scene (lds-slot-scene slot)) (= seq (lds-slot-seq slot)))
+               (with-selected-window win
+                 (when (equal (lds-window-stamp win) (lds-slot-stamp slot))
+                   (let* ((finder (derived-mode-p 'lispm-finder-mode))
+                          (key (if finder name (and name (intern-soft name)))))
+                     (when (or (null name) (if finder (assoc key lispm-finder--items)
+                                              (and key (lispm-desktop--item key))))
+                       (if finder (lispm-finder--select key) (lispm-desktop--select key))
+                       (setf (lds-slot-stamp slot) (lds-window-stamp win))
+                       (when (and key (equal name (plist-get row :command))
+                                  (< (+ elapsed (- (float-time) time)) .75))
+                         (if finder (lispm-finder-open) (lispm-desktop-open)))))))))))))))
