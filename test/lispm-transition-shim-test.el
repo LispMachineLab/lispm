@@ -77,14 +77,6 @@ clones missing split repos, updates load-path, and loads real lispm-desktop."
     (unwind-protect
         (progn
           (lispm-transition-shim-test--make-bare-repo
-           origin "lispm-ui" '(("lispm-ui.el" . "(provide 'lispm-ui)\n")) "v0.15.0")
-          (lispm-transition-shim-test--make-bare-repo
-           origin "lispm-kernel"
-           '(("lisp/lispm-kernel.el" . "(provide 'lispm-kernel)\n")
-             ("runtime/auth/lispm-auth.el" . "(provide 'lispm-auth)\n")
-             ("runtime/security/lispm-security.el" . "(provide 'lispm-security)\n"))
-           "v0.11.0")
-          (lispm-transition-shim-test--make-bare-repo
            origin "lispm-desktop"
            '(("builtin/finder/lispm-finder.el" . "(provide 'lispm-finder)\n")
              ("builtin/stickies/lispm-stickies.el" . "(provide 'lispm-stickies)\n")
@@ -104,17 +96,14 @@ clones missing split repos, updates load-path, and loads real lispm-desktop."
             ;; Before bootstrap: early-init shim must be a silent no-op.
             (load (expand-file-name "lispm-desktop-early.el" shim-lisp) nil 'nomessage)
             (should-not lispm-transition-shim-test--early-ran)
-            ;; Loading lispm-desktop.el shim bootstraps all 3 repos and forwards load.
+            ;; Loading lispm-desktop.el shim clones lispm-desktop and forwards load.
             (load (expand-file-name "lispm-desktop.el" shim-lisp) nil 'nomessage)
             (setq loaded-real lispm-transition-shim-test--desktop-ran)
             (should loaded-real)
-            ;; Shim dir removed from load-path; real split dirs added.
+            ;; Shim dir removed from load-path; split desktop + agent dirs added.
             (should-not (member shim-lisp load-path))
             (should (member (expand-file-name "lispm-desktop/lisp" home) load-path))
             (should (member (expand-file-name "lispm-desktop/builtin/finder" home) load-path))
-            (should (member (expand-file-name "lispm-ui" home) load-path))
-            (should (member (expand-file-name "lispm-kernel/lisp" home) load-path))
-            (should (member (expand-file-name "lispm-kernel/runtime/auth" home) load-path))
             (should (member (expand-file-name "lisp" mono) load-path))
             ;; After bootstrap: early-init shim forwards to real lispm-desktop-early.el.
             (load (expand-file-name "lispm-desktop-early.el" shim-lisp) nil 'nomessage)
