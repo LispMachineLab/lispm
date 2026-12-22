@@ -20,8 +20,10 @@
   "Root directory of the `lispm-agent' repository under test.")
 
 (defun lispm-transition-shim-test--git (dir &rest args)
-  "Run git ARGS inside DIR and signal an error on non-zero exit."
-  (let ((status (apply #'call-process "git" nil nil nil "-C" dir args)))
+  "Run git ARGS inside DIR with signing disabled and signal on failure."
+  (let ((status (apply #'call-process "git" nil nil nil
+                       "-c" "commit.gpgsign=false" "-c" "tag.gpgSign=false"
+                       "-C" dir args)))
     (unless (zerop status)
       (error "git %S failed in %s with status %d" args dir status))))
 
@@ -93,9 +95,10 @@ clones missing split repos, updates load-path, and loads real lispm-desktop."
             (defvar lispm-transition-shim-test--desktop-ran nil)
             (setq lispm-transition-shim-test--early-ran nil
                   lispm-transition-shim-test--desktop-ran nil)
-            ;; Before bootstrap: early-init shim must be a silent no-op.
-            (load (expand-file-name "lispm-desktop-early.el" shim-lisp) nil 'nomessage)
-            (should-not lispm-transition-shim-test--early-ran)
+            ;; Before bootstrap: (require 'lispm-desktop-early) must succeed silently.
+            (let ((features (delq 'lispm-desktop-early (copy-sequence features))))
+              (should (eq (require 'lispm-desktop-early) 'lispm-desktop-early))
+              (should-not lispm-transition-shim-test--early-ran))
             ;; Loading lispm-desktop.el shim clones lispm-desktop and forwards load.
             (load (expand-file-name "lispm-desktop.el" shim-lisp) nil 'nomessage)
             (setq loaded-real lispm-transition-shim-test--desktop-ran)
@@ -184,12 +187,15 @@ and preserves hand-edited user init files."
             (defvar lispm-transition-shim-test--root-init nil)
             (setq lispm-transition-shim-test--root-early nil
                   lispm-transition-shim-test--root-init nil)
+            ;; Test with ONLY managed init.el present (early-init.el absent).
             (with-temp-file managed-early
               (insert ";; Managed by LispM install.sh\n(load \"../sys/lispm/desktop/early-init.el\")\n"))
             (with-temp-file custom-init
               (insert ";; User hand-edited init\n(load \"../sys/lispm/desktop/init.el\")\n"))
             (load (expand-file-name "desktop/init.el" mono) nil 'nomessage)
             (should lispm-transition-shim-test--root-init)
+            ;; Bootstrap-only mode must NOT prematurely load lisp/lispm-desktop.el.
+            (should-not (featurep 'lispm-desktop-shim-test))
             ;; Managed shim was updated; hand-edited init.el was untouched.
             (with-temp-buffer
               (insert-file-contents managed-early)
