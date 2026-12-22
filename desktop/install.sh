@@ -231,8 +231,19 @@ settle_places() {
   LISPM_HOME=$(cd "$LISPM_HOME" && pwd)
   SYS_DIR=$LISPM_HOME/sys
   USER_DIR=$LISPM_HOME/user
-  LISPM_REPO=$SYS_DIR/lispm
-  DESKTOP=$LISPM_REPO/desktop
+  if [ "${LISPM_LAYOUT:-}" = split ] || { [ -z "${LISPM_LAYOUT:-}" ] && [ -r "$SYS_DIR/lispm-desktop/init.el" ]; }; then
+    LISPM_LAYOUT=split
+    LISPM_REPO=$SYS_DIR/lispm-desktop
+    DESKTOP=$LISPM_REPO
+    DESKTOP_SHIM_PREFIX=../sys/lispm-desktop
+    DESKTOP_REPO_NAME=lispm-desktop
+  else
+    LISPM_LAYOUT=monorepo
+    LISPM_REPO=$SYS_DIR/lispm
+    DESKTOP=$LISPM_REPO/desktop
+    DESKTOP_SHIM_PREFIX=../sys/lispm/desktop
+    DESKTOP_REPO_NAME=lispm
+  fi
   if [ -n "${LISPM_APP_DIR:-}" ]; then
     APP_DIR=$LISPM_APP_DIR
   elif [ -w /Applications ]; then
@@ -454,8 +465,22 @@ EOF
 prepare_user_dir() {
   mkdir -p "$SYS_DIR" "$USER_DIR"
   migrate_legacy_user_dir
-  write_user_shim "$USER_DIR/early-init.el" "../sys/lispm/desktop/early-init.el" "LispM user profile early-init"
-  write_user_shim "$USER_DIR/init.el" "../sys/lispm/desktop/init.el" "LispM user profile init"
+  shim_prefix=${DESKTOP_SHIM_PREFIX:-../sys/lispm/desktop}
+  write_user_shim "$USER_DIR/early-init.el" "$shim_prefix/early-init.el" "LispM user profile early-init"
+  write_user_shim "$USER_DIR/init.el" "$shim_prefix/init.el" "LispM user profile init"
+}
+
+# Switch an existing monorepo checkout cleanly to the 4-repo split layout
+# (`lispm-desktop', `lispm-ui', `lispm-kernel', `lispm-agent') without
+# fast-forwarding `$SYS_DIR/lispm' onto a commit that removed `desktop/'.
+migrate_to_split_layout() {
+  LISPM_LAYOUT=split
+  LISPM_REPO=$SYS_DIR/lispm-desktop
+  DESKTOP=$LISPM_REPO
+  DESKTOP_SHIM_PREFIX=../sys/lispm-desktop
+  DESKTOP_REPO_NAME=lispm-desktop
+  fetch_project lispm-desktop
+  prepare_user_dir
 }
 
 # Check out the latest release of the repository NAME in SYS_DIR, on
@@ -517,15 +542,17 @@ fetch_project() {
 prepare_desktop_update() {
   DESKTOP_FROM=
   DESKTOP_CANDIDATE=
+  desktop_repo=${DESKTOP_REPO_NAME:-lispm}
+  layout=${LISPM_LAYOUT:-monorepo}
   if [ ! -e "$LISPM_REPO/.git" ]; then
-    fetch_project lispm
+    fetch_project "$desktop_repo"
     return
   fi
   if ! git -C "$LISPM_REPO" rev-parse -q --verify '@{upstream}' >/dev/null 2>&1; then
     return
   fi
-  desktop_release=$(latest_release lispm)
-  fetch_branch lispm "$LISPM_REPO" ||
+  desktop_release=$(latest_release "$desktop_repo")
+  fetch_branch "$desktop_repo" "$LISPM_REPO" ||
     fail "could not fetch LispM; its installed checkout was left as it is"
   desktop_target=${desktop_release:-'@{upstream}'}
   if git -C "$LISPM_REPO" merge-base --is-ancestor "$desktop_target" HEAD; then
@@ -533,6 +560,15 @@ prepare_desktop_update() {
   fi
   DESKTOP_FROM=$(git -C "$LISPM_REPO" rev-parse HEAD)
   DESKTOP_CANDIDATE=$(git -C "$LISPM_REPO" rev-parse "$desktop_target^{commit}")
+  if [ "$layout" = monorepo ] &&
+     ! git -C "$LISPM_REPO" cat-file -e "$DESKTOP_CANDIDATE:desktop/init.el" 2>/dev/null &&
+     ! git -C "$LISPM_REPO" cat-file -e "$DESKTOP_CANDIDATE:desktop/lisp/lispm-desktop-deps.el" 2>/dev/null; then
+    note "LispM has migrated to the split repository layout; switching to lispm-desktop, lispm-ui, lispm-kernel, and lispm-agent"
+    DESKTOP_FROM=
+    DESKTOP_CANDIDATE=
+    migrate_to_split_layout
+    return
+  fi
   git -C "$LISPM_REPO" merge-base --is-ancestor HEAD "$DESKTOP_CANDIDATE" ||
     fail "LispM has commits of its own; its checkout was kept at $DESKTOP_FROM"
   [ -z "$(git -C "$LISPM_REPO" status --porcelain --untracked-files=no)" ] ||
@@ -604,7 +640,12 @@ fetch_projects() {
   say "Fetching LispM into $LISPM_HOME"
   prepare_desktop_update
   pids=
-  for project in lispm-browser; do
+  if [ "${LISPM_LAYOUT:-monorepo}" = split ]; then
+    extra_projects="lispm-ui lispm-kernel lispm-agent lispm-browser"
+  else
+    extra_projects="lispm-browser"
+  fi
+  for project in $extra_projects; do
     fetch_project "$project" &
     pids="$pids $!"
   done
