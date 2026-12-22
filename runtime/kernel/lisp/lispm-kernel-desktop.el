@@ -140,6 +140,13 @@ Scales exponentially with `lispm-kernel-desktop--early-exits'."
        (* lispm-kernel-desktop-restart-seconds
           (expt 2 (min 30 (max 0 (1- lispm-kernel-desktop--early-exits)))))))
 
+(defun lispm-kernel-desktop--run-hook-safely (hook &rest args)
+  "Run each function on HOOK with ARGS, isolating errors per listener."
+  (dolist (fn (symbol-value hook))
+    (condition-case err
+        (apply fn args)
+      (error (setq lispm-kernel-desktop-last-error err)))))
+
 (defun lispm-kernel-desktop--start-again ()
   "Stop any local kernel, notify listeners, and start a fresh runtime.
 Return the new runtime, or nil on failure while recording
@@ -149,7 +156,7 @@ Return the new runtime, or nil on failure while recording
   (condition-case error
       (progn
         ;; What the old one read is gone with it: let consumers clear local caches.
-        (run-hooks 'lispm-kernel-desktop-local-restarted-hook)
+        (lispm-kernel-desktop--run-hook-safely 'lispm-kernel-desktop-local-restarted-hook)
         (lispm-kernel-desktop--start-runtime
          (or (lispm-kernel-desktop--program)
              (signal 'lispm-kernel-desktop-error '("No lispm-kernel program is there"))))
@@ -232,26 +239,30 @@ or `(exited WHY AT)'."
 (defun lispm-kernel-desktop--start-host (host command)
   "Start a kernel for remote SSH HOST using COMMAND and store it."
   (let* ((state (gethash host lispm-kernel-desktop--hosts))
-         (old (plist-get state :runtime)))
+         (old (plist-get state :runtime))
+         (started nil))
     (when old
       (lispm-kernel-stop old)
-      (run-hook-with-args 'lispm-kernel-desktop-host-restarted-functions host))
-    (condition-case err
-        (let ((runtime (lispm-kernel-start command host)))
-          (puthash host (list :runtime runtime :staging nil
-                              :early-exits (or (plist-get state :early-exits) 0)
-                              :restart-at nil :last-error nil)
-                   lispm-kernel-desktop--hosts)
-          (run-hook-with-args 'lispm-kernel-desktop-host-started-functions host runtime)
-          runtime)
-      (error
-       (let ((exits (1+ (or (plist-get state :early-exits) 0))))
-         (puthash host (list :runtime nil :staging nil
-                             :early-exits exits
-                             :restart-at (+ (float-time) (lispm-kernel-desktop--host-delay exits))
-                             :last-error err)
-                  lispm-kernel-desktop--hosts)
-         nil)))))
+      (lispm-kernel-desktop--run-hook-safely 'lispm-kernel-desktop-host-restarted-functions host))
+    (setq started
+          (condition-case err
+              (let ((runtime (lispm-kernel-start command host)))
+                (puthash host (list :runtime runtime :staging nil
+                                    :early-exits (or (plist-get state :early-exits) 0)
+                                    :restart-at nil :last-error nil)
+                         lispm-kernel-desktop--hosts)
+                runtime)
+            (error
+             (let ((exits (1+ (or (plist-get state :early-exits) 0))))
+               (puthash host (list :runtime nil :staging nil
+                                   :early-exits exits
+                                   :restart-at (+ (float-time) (lispm-kernel-desktop--host-delay exits))
+                                   :last-error err)
+                        lispm-kernel-desktop--hosts)
+               nil))))
+    (when started
+      (lispm-kernel-desktop--run-hook-safely 'lispm-kernel-desktop-host-started-functions host started))
+    started))
 
 (defun lispm-kernel-desktop--host-runtime (host)
   "Return the running kernel for SSH HOST, starting or staging it if needed."
@@ -363,16 +374,17 @@ for the program."
 (defun lispm-kernel-desktop--disable ()
   "Notify listeners and stop all managed kernel runtimes."
   (remove-hook 'lispm-kernel-program-obtained-functions #'lispm-kernel-desktop--obtained)
-  (run-hooks 'lispm-kernel-desktop-stop-hook)
-  (when lispm-kernel-desktop--runtime
-    (lispm-kernel-stop lispm-kernel-desktop--runtime))
-  (maphash (lambda (_ state)
-             (when-let* ((runtime (plist-get state :runtime)))
-               (lispm-kernel-stop runtime)))
-           lispm-kernel-desktop--hosts)
-  (clrhash lispm-kernel-desktop--hosts)
-  (setq lispm-kernel-desktop--runtime nil
-        lispm-kernel-desktop--restart-at nil))
+  (unwind-protect
+      (lispm-kernel-desktop--run-hook-safely 'lispm-kernel-desktop-stop-hook)
+    (when lispm-kernel-desktop--runtime
+      (lispm-kernel-stop lispm-kernel-desktop--runtime))
+    (maphash (lambda (_ state)
+               (when-let* ((runtime (plist-get state :runtime)))
+                 (lispm-kernel-stop runtime)))
+             lispm-kernel-desktop--hosts)
+    (clrhash lispm-kernel-desktop--hosts)
+    (setq lispm-kernel-desktop--runtime nil
+          lispm-kernel-desktop--restart-at nil)))
 
 (define-minor-mode lispm-kernel-sessions-mode
   "Manage the shared local and remote `lispm-kernel' runtimes.

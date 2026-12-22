@@ -49,6 +49,7 @@
 (declare-function lispm-kernel-ssh-host "ext:lispm-kernel" (path))
 (declare-function lispm-kernel-same-host-p "ext:lispm-kernel" (runtime path))
 (declare-function lispm-kernel-supersede "ext:lispm-kernel" (runtime owner generation))
+(declare-function lispm-kernel-runtime-generations "ext:lispm-kernel" (runtime))
 (declare-function lispm-kernel-scan-sessions "ext:lispm-kernel-sessions"
                   (runtime agent root callback &rest keys))
 (declare-function lispm-kernel-desktop-peek-runtime "ext:lispm-kernel-desktop" (&optional root))
@@ -69,6 +70,9 @@ fallback reader.")
   "Cached session scans keyed by AGENT locally or `(AGENT . HOST)' remotely.
 Each value is a plist `(:root :generation :sessions :known :time :turns
 :request :started :retry-timer)'.")
+
+(defvar lispm-agents-kernel-sessions--attached nil
+  "Non-nil while this bridge currently owns the registered agent session readers.")
 
 (defun lispm-agents-kernel-sessions--spec (agent property)
   "Return PROPERTY of AGENT in `lispm-agents-kernel-sessions--agents'."
@@ -127,12 +131,16 @@ Local roots key directly on AGENT; remote SSH roots key on `(AGENT . HOST)'."
 (defun lispm-agents-kernel-sessions--entry (runtime agent root)
   "Return AGENT's cache entry on RUNTIME for ROOT, advancing generation on change."
   (let* ((key (lispm-agents-kernel-sessions--cache-key agent root))
-         (entry (gethash key lispm-agents-kernel-sessions--cache)))
+         (entry (gethash key lispm-agents-kernel-sessions--cache))
+         (owner (lispm-agents-kernel-sessions--spec agent :owner)))
     (unless (and entry (equal root (plist-get entry :root)))
-      (let ((generation (1+ (or (plist-get entry :generation) 0))))
+      (let* ((runtime-gen (or (and (fboundp 'lispm-kernel-runtime-generations)
+                                   (gethash owner (lispm-kernel-runtime-generations runtime) 0))
+                              0))
+             (generation (1+ (max (or (plist-get entry :generation) 0) runtime-gen))))
         (when entry
           (lispm-agents-kernel-sessions--forget-timer entry)
-          (lispm-kernel-supersede runtime (lispm-agents-kernel-sessions--spec agent :owner) generation))
+          (lispm-kernel-supersede runtime owner generation))
         (setq entry (list :root root :generation generation))
         (puthash key entry lispm-agents-kernel-sessions--cache)))
     entry))
@@ -297,8 +305,9 @@ This is on `lispm-agents-reread-sessions-hook'."
                                :known (plist-get entry :known))
                      lispm-agents-kernel-sessions--cache)))))))
 
-(define-obsolete-function-alias 'lispm-kernel-desktop-invalidate
-  #'lispm-agents-kernel-sessions-invalidate "0.30.0")
+(unless (fboundp 'lispm-kernel-desktop-invalidate)
+  (define-obsolete-function-alias 'lispm-kernel-desktop-invalidate
+    #'lispm-agents-kernel-sessions-invalidate "0.30.0"))
 
 (defun lispm-agents-kernel-sessions--attach ()
   "Register kernel-backed session readers with `lispm-agents'."
@@ -312,21 +321,24 @@ This is on `lispm-agents-reread-sessions-hook'."
     (add-function :around lispm-agents-read-sessions-function
                   #'lispm-agents-kernel-sessions--current))
   (add-hook 'lispm-agents-session-lookup-functions #'lispm-agents-kernel-sessions--lookup)
-  (add-hook 'lispm-agents-reread-sessions-hook #'lispm-agents-kernel-sessions-invalidate))
+  (add-hook 'lispm-agents-reread-sessions-hook #'lispm-agents-kernel-sessions-invalidate)
+  (setq lispm-agents-kernel-sessions--attached t))
 
 (defun lispm-agents-kernel-sessions--detach ()
   "Give sessions back to the agents' own readers and clear cached scans."
-  (when (fboundp 'lispm-agents-remove-session-reader)
-    (dolist (spec lispm-agents-kernel-sessions--agents)
-      (lispm-agents-remove-session-reader (car spec))))
-  (when (boundp 'lispm-agents-read-sessions-function)
-    (remove-function lispm-agents-read-sessions-function
-                     #'lispm-agents-kernel-sessions--current))
-  (remove-hook 'lispm-agents-session-lookup-functions #'lispm-agents-kernel-sessions--lookup)
-  (remove-hook 'lispm-agents-reread-sessions-hook #'lispm-agents-kernel-sessions-invalidate)
-  (lispm-agents-kernel-sessions--clear-all-caches)
-  (when (fboundp 'lispm-agents-sessions-arrived)
-    (lispm-agents-sessions-arrived)))
+  (when lispm-agents-kernel-sessions--attached
+    (setq lispm-agents-kernel-sessions--attached nil)
+    (when (fboundp 'lispm-agents-remove-session-reader)
+      (dolist (spec lispm-agents-kernel-sessions--agents)
+        (lispm-agents-remove-session-reader (car spec))))
+    (when (boundp 'lispm-agents-read-sessions-function)
+      (remove-function lispm-agents-read-sessions-function
+                       #'lispm-agents-kernel-sessions--current))
+    (remove-hook 'lispm-agents-session-lookup-functions #'lispm-agents-kernel-sessions--lookup)
+    (remove-hook 'lispm-agents-reread-sessions-hook #'lispm-agents-kernel-sessions-invalidate)
+    (lispm-agents-kernel-sessions--clear-all-caches)
+    (when (fboundp 'lispm-agents-sessions-arrived)
+      (lispm-agents-sessions-arrived))))
 
 (defun lispm-agents-kernel-sessions--host-started (_host _runtime)
   "Notify `lispm-agents' that a remote SSH host kernel is now live."
@@ -362,7 +374,8 @@ This is on `lispm-agents-reread-sessions-hook'."
   nil)
 
 (with-eval-after-load 'lispm-kernel-desktop
-  (lispm-agents-kernel-sessions-setup))
+  (when (fboundp 'lispm-agents-kernel-sessions-setup)
+    (lispm-agents-kernel-sessions-setup)))
 
 (provide 'lispm-agents-kernel-sessions)
 ;;; lispm-agents-kernel-sessions.el ends here
