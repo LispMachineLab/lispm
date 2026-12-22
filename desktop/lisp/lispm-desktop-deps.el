@@ -129,12 +129,9 @@ releases lack.")
       (push (expand-file-name bundled base) candidates))
     (when monorepo
       (push (expand-file-name (concat "../" monorepo) base) candidates))
-    (when split-checkout
-      (when split-dir
-        (push (expand-file-name (concat "../" split-checkout "/" split-dir) base) candidates)
-        (push (expand-file-name (concat "../../" split-checkout "/" split-dir) base) candidates))
-      (push (expand-file-name (concat "../" split-checkout) base) candidates)
-      (push (expand-file-name (concat "../../" split-checkout) base) candidates))
+    (when (and split-checkout split-dir)
+      (push (expand-file-name (concat "../" split-checkout "/" split-dir) base) candidates)
+      (push (expand-file-name (concat "../../" split-checkout "/" split-dir) base) candidates))
     (when checkout
       (when lisp
         (push (expand-file-name (concat "../" checkout "/" lisp) base) candidates)

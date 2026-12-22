@@ -466,21 +466,29 @@ prepare_user_dir() {
   mkdir -p "$SYS_DIR" "$USER_DIR"
   migrate_legacy_user_dir
   shim_prefix=${DESKTOP_SHIM_PREFIX:-../sys/lispm/desktop}
+  if [ "${LISPM_LAYOUT:-monorepo}" = split ] && [ ! -r "$SYS_DIR/lispm-desktop/init.el" ]; then
+    PENDING_SPLIT_SHIM=1
+    return 0
+  fi
   write_user_shim "$USER_DIR/early-init.el" "$shim_prefix/early-init.el" "LispM user profile early-init"
   write_user_shim "$USER_DIR/init.el" "$shim_prefix/init.el" "LispM user profile init"
 }
 
-# Switch an existing monorepo checkout cleanly to the 4-repo split layout
-# (`lispm-desktop', `lispm-ui', `lispm-kernel', `lispm-agent') without
-# fast-forwarding `$SYS_DIR/lispm' onto a commit that removed `desktop/'.
+# Stage the 4-repo split Desktop checkout (`lispm-desktop') without yet
+# rewriting user shims.  Shims are updated in `finish_desktop_update' only
+# after all split dependencies are fetched and `check_desktop_update' passes.
 migrate_to_split_layout() {
   LISPM_LAYOUT=split
   LISPM_REPO=$SYS_DIR/lispm-desktop
   DESKTOP=$LISPM_REPO
   DESKTOP_SHIM_PREFIX=../sys/lispm-desktop
   DESKTOP_REPO_NAME=lispm-desktop
+  PENDING_SPLIT_SHIM=1
   fetch_project lispm-desktop
-  prepare_user_dir
+  if [ -d "$LISPM_REPO/.git" ]; then
+    DESKTOP_FROM=$(git -C "$LISPM_REPO" rev-parse HEAD)
+    DESKTOP_CANDIDATE=$DESKTOP_FROM
+  fi
 }
 
 # Check out the latest release of the repository NAME in SYS_DIR, on
@@ -542,10 +550,24 @@ fetch_project() {
 prepare_desktop_update() {
   DESKTOP_FROM=
   DESKTOP_CANDIDATE=
+  PENDING_SPLIT_SHIM=
   desktop_repo=${DESKTOP_REPO_NAME:-lispm}
   layout=${LISPM_LAYOUT:-monorepo}
   if [ ! -e "$LISPM_REPO/.git" ]; then
     fetch_project "$desktop_repo"
+    if [ "$layout" = monorepo ] &&
+       [ ! -r "$LISPM_REPO/desktop/init.el" ] &&
+       [ ! -r "$LISPM_REPO/desktop/lisp/lispm-desktop-deps.el" ]; then
+      note "LispM has migrated to the split repository layout; switching to lispm-desktop, lispm-ui, lispm-kernel, and lispm-agent"
+      migrate_to_split_layout
+    fi
+    return
+  fi
+  if [ "$layout" = monorepo ] &&
+     [ ! -r "$LISPM_REPO/desktop/init.el" ] &&
+     [ ! -r "$LISPM_REPO/desktop/lisp/lispm-desktop-deps.el" ]; then
+    note "LispM has migrated to the split repository layout; switching to lispm-desktop, lispm-ui, lispm-kernel, and lispm-agent"
+    migrate_to_split_layout
     return
   fi
   if ! git -C "$LISPM_REPO" rev-parse -q --verify '@{upstream}' >/dev/null 2>&1; then
@@ -591,8 +613,13 @@ check_desktop_update() (
     helper_directory=$(mktemp -d "${TMPDIR:-/tmp}/lispm-update-check.XXXXXX")
     trap 'rm -rf "$helper_directory"' 0
     trap 'exit 130' INT TERM
+    if [ "${LISPM_LAYOUT:-monorepo}" = split ]; then
+      helper_prefix=lisp
+    else
+      helper_prefix=desktop/lisp
+    fi
     for helper in lispm-desktop-update-safety lispm-desktop-store-installer; do
-      git -C "$LISPM_REPO" show "$DESKTOP_CANDIDATE:desktop/lisp/$helper.el" >"$helper_directory/$helper.el" ||
+      git -C "$LISPM_REPO" show "$DESKTOP_CANDIDATE:$helper_prefix/$helper.el" >"$helper_directory/$helper.el" ||
         fail "Desktop's candidate lacks its update safety helper; the installed checkout was left as it is"
     done
   fi
@@ -623,17 +650,26 @@ check_desktop_update() (
 # A clean but older package shadowing a sibling also blocks this update: update
 # that installed package first, then retry; never pretend its version is newer.
 finish_desktop_update() {
-  [ -n "$DESKTOP_CANDIDATE" ] || return 0
-  note "Checking Desktop's dependencies before advancing its checkout"
-  if ! check_desktop_update; then
-    fail "Desktop was kept at $DESKTOP_FROM; resolve the dependency or checkout problem above, then retry"
+  if [ -n "$DESKTOP_CANDIDATE" ]; then
+    if [ -x "$EMACS_PROGRAM" ] || [ -z "${PENDING_SPLIT_SHIM:-}" ]; then
+      note "Checking Desktop's dependencies before advancing its checkout"
+      if ! check_desktop_update; then
+        fail "Desktop was kept at $DESKTOP_FROM; resolve the dependency or checkout problem above, then retry"
+      fi
+    fi
+    if [ "$DESKTOP_FROM" != "$DESKTOP_CANDIDATE" ]; then
+      [ "$(git -C "$LISPM_REPO" rev-parse HEAD)" = "$DESKTOP_FROM" ] ||
+        fail "Desktop changed while its dependencies were checked; its checkout was left as it is"
+      [ -z "$(git -C "$LISPM_REPO" status --porcelain --untracked-files=no)" ] ||
+        fail "Desktop gained local changes while its dependencies were checked; its checkout was left as it is"
+      git -C "$LISPM_REPO" merge -q --ff-only --no-autostash --no-overwrite-ignore "$DESKTOP_CANDIDATE" ||
+        fail "Desktop could not advance safely; its checkout was left as it is"
+    fi
   fi
-  [ "$(git -C "$LISPM_REPO" rev-parse HEAD)" = "$DESKTOP_FROM" ] ||
-    fail "Desktop changed while its dependencies were checked; its checkout was left as it is"
-  [ -z "$(git -C "$LISPM_REPO" status --porcelain --untracked-files=no)" ] ||
-    fail "Desktop gained local changes while its dependencies were checked; its checkout was left as it is"
-  git -C "$LISPM_REPO" merge -q --ff-only --no-autostash --no-overwrite-ignore "$DESKTOP_CANDIDATE" ||
-    fail "Desktop could not advance safely; its checkout was left as it is"
+  if [ -n "${PENDING_SPLIT_SHIM:-}" ]; then
+    prepare_user_dir
+    PENDING_SPLIT_SHIM=
+  fi
 }
 
 fetch_projects() {

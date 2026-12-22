@@ -32,6 +32,7 @@
 
 (require 'ert)
 (require 'lispm-desktop-deps)
+(require 'lispm-desktop-update-safety)
 
 (ert-deftest lispm-desktop-deps-split-candidates-finder-bundled ()
   "Finder is discoverable both in monorepo and bundled inside standalone `lispm-desktop'."
@@ -42,12 +43,36 @@
     (should (member "/tmp/sys/lispm-finder" cands))))
 
 (ert-deftest lispm-desktop-deps-split-candidates-auth-in-kernel ()
-  "Auth is discoverable in monorepo, inside split `lispm-kernel/runtime/auth', and legacy `lispm-auth'."
+  "Auth is discoverable in monorepo, inside split `lispm-kernel/runtime/auth', and legacy `lispm-auth',
+but never as a bare `lispm-kernel' directory without `runtime/auth'."
   (let* ((spec (alist-get 'lispm-auth lispm-desktop-deps))
          (cands (lispm-desktop-deps--checkout-candidates spec "/tmp/sys/lispm-desktop/")))
     (should (member "/tmp/sys/runtime/auth" cands))
     (should (member "/tmp/sys/lispm-kernel/runtime/auth" cands))
-    (should (member "/tmp/sys/lispm-auth" cands))))
+    (should (member "/tmp/sys/lispm-auth" cands))
+    (should-not (member "/tmp/sys/lispm-kernel" cands))))
+
+(ert-deftest lispm-desktop-update-safety-finds-bundled-finder-and-split-auth ()
+  "Update safety preflight resolves bundled Finder and split Auth under `lispm-kernel/runtime/auth'."
+  (let* ((root (make-temp-file "lispm-split-safety-" t))
+         (desktop-dir (expand-file-name "sys/lispm-desktop/" root))
+         (finder-file (expand-file-name "builtin/finder/lispm-finder.el" desktop-dir))
+         (auth-file (expand-file-name "sys/lispm-kernel/runtime/auth/lispm-auth.el" root)))
+    (unwind-protect
+        (progn
+          (make-directory (file-name-directory finder-file) t)
+          (make-directory (file-name-directory auth-file) t)
+          (with-temp-file finder-file (insert ";;; lispm-finder.el --- test -*- lexical-binding: t; -*-\n"))
+          (with-temp-file auth-file (insert ";;; lispm-auth.el --- test -*- lexical-binding: t; -*-\n"))
+          (let ((load-path nil)
+                (package-alist nil))
+            (should (equal (lispm-desktop-update-safety--main
+                            'lispm-finder (alist-get 'lispm-finder lispm-desktop-deps) desktop-dir)
+                           finder-file))
+            (should (equal (lispm-desktop-update-safety--main
+                            'lispm-auth (alist-get 'lispm-auth lispm-desktop-deps) desktop-dir)
+                           auth-file))))
+      (delete-directory root t))))
 
 (ert-deftest lispm-desktop-deps-split-candidates-ui-kernel-agent ()
   "UI, Kernel, and Agent resolve cleanly in both monorepo and sibling 4-repo checkouts."
