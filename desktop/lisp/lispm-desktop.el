@@ -1,23 +1,25 @@
-;;; lispm-desktop.el --- Transition shim for split lispm-desktop -*- lexical-binding: t; -*-
+;;; lispm-desktop.el --- Transition shim for split lispm-desktop and lispm-agent -*- lexical-binding: t; -*-
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 (require 'seq)
 (require 'subr-x)
 
 (defvar lispm-desktop-shim--bootstrap-only nil
-  "When non-nil, only ensure the split `lispm-desktop' checkout without loading it.")
+  "When non-nil, only ensure the split checkouts without loading `lispm-desktop'.")
 
 (let* ((shim-dir (file-name-directory (or load-file-name buffer-file-name)))
        (repo-root (file-name-directory
                    (directory-file-name
                     (file-name-directory (directory-file-name shim-dir)))))
+       (umbrella-lisp (file-name-as-directory (expand-file-name "lisp" repo-root)))
        (parent (file-name-directory (directory-file-name repo-root)))
        (desktop-dir (expand-file-name "lispm-desktop" parent))
-       (sentinel (expand-file-name "builtin/finder/lispm-finder.el" desktop-dir))
+       (desktop-sentinel (expand-file-name "builtin/finder/lispm-finder.el" desktop-dir))
+       (agent-dir (expand-file-name "lispm-agent" parent))
+       (agent-sentinel (expand-file-name "lisp/lispm-agent.el" agent-dir))
        (base-url (string-remove-suffix "/" (or (getenv "LISPM_GITHUB_URL") "https://github.com")))
-       (url (concat base-url "/LispMachineLab/lispm-desktop.git"))
        (latest-tag
-        (lambda ()
+        (lambda (url)
           (with-temp-buffer
             (when (zerop (call-process "git" nil t nil "ls-remote" "--tags" "--refs" url "v*"))
               (let (tags)
@@ -25,41 +27,49 @@
                 (while (re-search-forward "refs/tags/\\(v[0-9]+\\.[0-9]+\\.[0-9]+\\)$" nil t)
                   (push (match-string 1) tags))
                 (car (sort tags (lambda (a b) (version< (substring b 1) (substring a 1))))))))))
-       (tag nil))
-  (cond
-   ((file-readable-p sentinel))
-   ((file-directory-p (expand-file-name ".git" desktop-dir))
-    (when (and (string-empty-p
-                (with-temp-buffer
-                  (call-process "git" nil t nil "-C" desktop-dir "status"
-                                "--porcelain" "--untracked-files=no")
-                  (string-trim (buffer-string))))
-               (setq tag (funcall latest-tag))
-               (zerop (call-process "git" nil nil nil "-C" desktop-dir "fetch" "-q" "--tags" "origin")))
-      (call-process "git" nil nil nil "-C" desktop-dir "merge" "-q" "--ff-only" tag)))
-   ((not (file-exists-p desktop-dir))
-    (setq tag (funcall latest-tag))
-    (let ((args (if tag
-                    (list "clone" "-q" "--depth" "1" "--branch" tag url desktop-dir)
-                  (list "clone" "-q" "--depth" "1" url desktop-dir))))
-      (when (and (zerop (apply #'call-process "git" nil nil nil args)) tag)
-        (call-process "git" nil nil nil "-C" desktop-dir "remote" "set-branches" "origin" "main")
-        (call-process "git" nil nil nil "-C" desktop-dir "checkout" "-q" "-B" "main")))))
-  (unless (file-readable-p sentinel)
+       (ensure-repo
+        (lambda (name dir sentinel)
+          (let ((url (concat base-url "/LispMachineLab/" name ".git"))
+                (tag nil))
+            (cond
+             ((file-readable-p sentinel))
+             ((file-directory-p (expand-file-name ".git" dir))
+              (when (and (string-empty-p
+                          (with-temp-buffer
+                            (call-process "git" nil t nil "-C" dir "status"
+                                          "--porcelain" "--untracked-files=no")
+                            (string-trim (buffer-string))))
+                         (setq tag (funcall latest-tag url))
+                         (zerop (call-process "git" nil nil nil "-C" dir "fetch" "-q" "--tags" "origin")))
+                (call-process "git" nil nil nil "-C" dir "merge" "-q" "--ff-only" tag)))
+             ((not (file-exists-p dir))
+              (setq tag (funcall latest-tag url))
+              (let ((args (if tag
+                              (list "clone" "-q" "--depth" "1" "--branch" tag url dir)
+                            (list "clone" "-q" "--depth" "1" url dir))))
+                (when (and (zerop (apply #'call-process "git" nil nil nil args)) tag)
+                  (call-process "git" nil nil nil "-C" dir "remote" "set-branches" "origin" "main")
+                  (call-process "git" nil nil nil "-C" dir "checkout" "-q" "-B" "main")))))))))
+  (funcall ensure-repo "lispm-desktop" desktop-dir desktop-sentinel)
+  (unless (file-readable-p desktop-sentinel)
     (error "LispM split migration requires lispm-desktop >= v0.31.0; run install.sh"))
+  ;; Also bootstrap sibling lispm-agent when absent (thin umbrella has no agent sources).
+  (funcall ensure-repo "lispm-agent" agent-dir agent-sentinel)
   (setq load-path
         (seq-remove (lambda (d)
                       (and (stringp d)
-                           (equal (file-name-as-directory (expand-file-name d))
-                                  (file-name-as-directory (expand-file-name shim-dir)))))
+                           (let ((norm (file-name-as-directory (expand-file-name d))))
+                             (or (equal norm (file-name-as-directory (expand-file-name shim-dir)))
+                                 (equal norm umbrella-lisp)))))
                     load-path))
-  (dolist (rel '("lispm-ui" "lispm-kernel/runtime/auth" "lispm-kernel/lisp"
-                 "lispm-kernel/runtime/security" "lispm-desktop/builtin/finder"
-                 "lispm-desktop/builtin/stickies" "lispm-desktop/lisp"))
+  ;; Keep lispm-kernel/lisp ahead of lispm-agent/lisp.
+  (dolist (rel '("lispm-ui" "lispm-kernel/runtime/auth" "lispm-kernel/runtime/security"
+                 "lispm-agent/lisp" "lispm-kernel/lisp"
+                 "lispm-desktop/builtin/finder" "lispm-desktop/builtin/stickies"
+                 "lispm-desktop/lisp"))
     (let ((dir (expand-file-name rel parent)))
       (when (file-directory-p dir)
         (add-to-list 'load-path dir))))
-  (add-to-list 'load-path (expand-file-name "lisp" repo-root))
   (unless lispm-desktop-shim--bootstrap-only
     (let ((real (expand-file-name "lisp/lispm-desktop.el" desktop-dir)))
       (unless (file-readable-p real)

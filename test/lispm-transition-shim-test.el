@@ -60,11 +60,14 @@ When EXTRA-COMMIT is non-nil, it is a plist (:files ALIST :tag TAG2) added on to
     bare))
 
 (defun lispm-transition-shim-test--stage-monorepo (parent)
-  "Copy this repo's `desktop/' shim directory into PARENT/lispm/."
+  "Copy this repo's tracked `desktop/' shim files into PARENT/lispm/."
   (let ((dst (expand-file-name "lispm/desktop" parent))
         (src (expand-file-name "desktop" lispm-transition-shim-test--repo-root)))
     (make-directory (expand-file-name "lispm/lisp" parent) t)
-    (copy-directory src dst nil t nil)
+    (make-directory (expand-file-name "lisp" dst) t)
+    (dolist (rel '("early-init.el" "init.el"
+                   "lisp/lispm-desktop-early.el" "lisp/lispm-desktop.el"))
+      (copy-file (expand-file-name rel src) (expand-file-name rel dst) t))
     (expand-file-name "lispm" parent)))
 
 (ert-deftest lispm-transition-shim-bootstraps-custom-init ()
@@ -84,7 +87,11 @@ clones missing split repos, updates load-path, and loads real lispm-desktop."
              ("builtin/stickies/lispm-stickies.el" . "(provide 'lispm-stickies)\n")
              ("lisp/lispm-desktop-early.el" . "(setq lispm-transition-shim-test--early-ran t)\n")
              ("lisp/lispm-desktop.el" . "(setq lispm-transition-shim-test--desktop-ran t)\n"))
-           "v0.31.1")
+           "v0.31.5")
+          (lispm-transition-shim-test--make-bare-repo
+           origin "lispm-agent"
+           '(("lisp/lispm-agent.el" . "(provide 'lispm-agent)\n"))
+           "v0.31.3")
           (let* ((mono (lispm-transition-shim-test--stage-monorepo home))
                  (shim-lisp (expand-file-name "desktop/lisp" mono))
                  (process-environment (cons (concat "LISPM_GITHUB_URL=file://" origin)
@@ -99,15 +106,16 @@ clones missing split repos, updates load-path, and loads real lispm-desktop."
             (let ((features (delq 'lispm-desktop-early (copy-sequence features))))
               (should (eq (require 'lispm-desktop-early) 'lispm-desktop-early))
               (should-not lispm-transition-shim-test--early-ran))
-            ;; Loading lispm-desktop.el shim clones lispm-desktop and forwards load.
+            ;; Loading lispm-desktop.el shim clones lispm-desktop and lispm-agent and forwards load.
             (load (expand-file-name "lispm-desktop.el" shim-lisp) nil 'nomessage)
             (setq loaded-real lispm-transition-shim-test--desktop-ran)
             (should loaded-real)
-            ;; Shim dir removed from load-path; split desktop + agent dirs added.
+            ;; Shim & umbrella dirs removed from load-path; split desktop + agent dirs added.
             (should-not (member shim-lisp load-path))
+            (should-not (member (expand-file-name "lisp" mono) load-path))
             (should (member (expand-file-name "lispm-desktop/lisp" home) load-path))
             (should (member (expand-file-name "lispm-desktop/builtin/finder" home) load-path))
-            (should (member (expand-file-name "lisp" mono) load-path))
+            (should (member (expand-file-name "lispm-agent/lisp" home) load-path))
             ;; After bootstrap: early-init shim forwards to real lispm-desktop-early.el.
             (load (expand-file-name "lispm-desktop-early.el" shim-lisp) nil 'nomessage)
             (setq loaded-early lispm-transition-shim-test--early-ran)
