@@ -13,7 +13,7 @@
    :extra-dirs ("runtime/auth" "runtime/security"))
   (lispm-agent
    :repo "LispMachineLab/lispm-agent"
-   :tag "v0.31.3"
+   :tag "v0.32.0"
    :lisp-dir "lisp")
   (lispm-desktop
    :repo "LispMachineLab/lispm-desktop"
