@@ -686,4 +686,5 @@ its session transcript so every live agent appears once."
       lispm-read-session-function #'lispm--read-session)
 
 (provide 'lispm-agent)
+(provide 'lispm)
 ;;; lispm-agent.el ends here
