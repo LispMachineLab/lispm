@@ -136,7 +136,7 @@
   (should (featurep 'lispm-agent))
   (should (featurep 'lispm))
   (should (member "lispm-agent" lispm-runtime-tools--libraries))
-  (let ((file (locate-library "lispm-agent")))
+  (let ((file (locate-library "lispm-agent.el" t)))
     (should file)
     (with-temp-buffer
       (insert-file-contents file)
