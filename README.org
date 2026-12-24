@@ -8,7 +8,7 @@
 
 AI agents run inside Emacs rather than beside it. You chat with an agent as in Claude Code; underneath, the conversation is an Org document that is also the model's context, tools are Elisp functions, approvals are TODO states, memory is Org files under git, and agents wake on hooks and delegate to each other. LispM Desktop lays Emacs out as a classic-style desktop workspace for coding agents, ready from the first start.
 
-#+HTML: <p align="center"><img src="assets/demo/lispm-demo.gif" alt="An agent fixes a failing test in Emacs, its conversation is shown as an org document, and it opens a diff window by evaluating Emacs Lisp" /></p>
+#+HTML: <p align="center"><img src="https://lispm.ai/assets/demo/lispm-demo.gif" alt="An agent fixes a failing test in Emacs, its conversation is shown as an org document, and it opens a diff window by evaluating Emacs Lisp" /></p>
 
 * Architecture
 
