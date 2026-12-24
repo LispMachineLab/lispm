@@ -8,7 +8,7 @@ LISPM_KERNEL ?= ../lispm-kernel
 LISPM_AUTH ?= $(LISPM_KERNEL)/runtime/auth
 # The sources, in lisp/, in strict dependency layer order (Layers 0 -> 4).
 ELS = $(addprefix lisp/, \
-      lispm-i18n.el lispm-exec.el lispm-local-http.el lispm-websocket.el lispm-acp.el lispm-agents-context.el \
+      lispm-i18n.el lispm-acp.el lispm-agents-context.el \
       lispm-util.el lispm-secrets.el lispm-core.el lispm-documents.el lispm-workspace.el lispm-job.el lispm-sandbox.el lispm-services.el \
       lispm-roles.el lispm-media.el lispm-transcript.el lispm-anthropic.el lispm-openai.el lispm-control-protocol.el lispm-api.el \
       lispm-deftool-macros.el lispm-agents-core.el lispm-agents-sessions.el lispm-agents-terminals.el \
@@ -35,7 +35,7 @@ ELS = $(addprefix lisp/, \
       lispm-batch.el lispm-agent.el lispm.el lispm-terminal.el)
 # The dependencies of lispm.el (Package-Requires), installed by `make deps'.
 DEPS = --eval "(progn (require 'package) (setq package-user-dir (expand-file-name \".deps\")) (package-initialize))" \
-       -L $(LISPM_UI) -L $(LISPM_AUTH)
+       -L $(LISPM_UI) -L $(LISPM_AUTH) -L $(LISPM_KERNEL)/lisp
 
 .PHONY: all deps compile check-layers test test-kernel i18n demo clean
 
