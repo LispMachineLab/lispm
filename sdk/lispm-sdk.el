@@ -30,6 +30,8 @@
 ;; - `lispm-kit': command metadata, i18n, and declarative app shell.
 ;; - `lispm-ui': controls, forms, layout/split panes, tokens, icons,
 ;;   FRP, dialogs, and inline text span annotations.
+;; - `lispm-exec': non-blocking process execution shared by desktop, apps, and agents.
+;; - `lispm-local-http' and `lispm-websocket': loopback HTTP/1.1 and RFC 6455 servers.
 ;; - `lispm-prebuilt': SHA-256 verified native artifact lifecycle.
 ;; - `lispm-llm-provider': shared LLM backend config, async completion
 ;;   transport, and `lispm-ui-form' model setup dialog.
@@ -38,6 +40,7 @@
 
 ;;; Code:
 
+(require 'lispm-exec)
 (require 'lispm-ui)
 (require 'lispm-prebuilt)
 (require 'lispm-llm-provider)

@@ -204,6 +204,29 @@ A key of `lispm-desktop-sidebar-views'."
   :type '(choice (const :tag "None" nil) symbol)
   :group 'lispm-desktop)
 
+(defcustom lispm-desktop-enable-agent t
+  "When non-nil, load and register the built-in `lispm-agent' harness.
+Set to nil to run LispM Desktop with external AI harnesses (such as
+Claude Code, Codex, or Hermes) without activating LispM's native agent
+or characters."
+  :type 'boolean
+  :group 'lispm-desktop)
+
+(defun lispm-desktop-agent-enabled-p ()
+  "Return non-nil when the built-in `lispm-agent' harness is enabled."
+  (not (null lispm-desktop-enable-agent)))
+
+(defun lispm-desktop--setup-native-agent ()
+  "Set up the built-in `lispm-agent' harness and characters when enabled."
+  (when (lispm-desktop-agent-enabled-p)
+    (condition-case err
+        (progn (lispm-desktop-setup-lispm)
+               (lispm-desktop-setup-characters))
+      (error (lispm-desktop-console-error
+              "LispM"
+              (lispm-desktop-tr "LispM's agents are not set up: %s"
+                                (error-message-string err)))))))
+
 (defvar lispm-desktop-first-start nil
   "Non-nil when this start of LispM was its first, its questions asked.")
 
@@ -333,15 +356,10 @@ window configuration after unlock exposes `*scratch*'."
   (lispm-desktop-assistant-progress 3 4 "Finishing setup")
   ;; LispM is set up first, so its agent comes first; but the
   ;; others are set up even when it cannot be, as offline at a
-  ;; first start that would install it.
+  ;; first start that would install it, or when `lispm-desktop-enable-agent'
+  ;; is nil.
   (lispm-desktop-form-setup)
-  (condition-case err
-      (progn (lispm-desktop-setup-lispm)
-             (lispm-desktop-setup-characters))
-    (error (lispm-desktop-console-error
-            "LispM"
-            (lispm-desktop-tr "LispM's agents are not set up: %s"
-                              (error-message-string err)))))
+  (lispm-desktop--setup-native-agent)
   ;; After LispM's own, whose backends the first opening moves into the store.
   ;; When started hidden for a standalone application, defer password prompts
   ;; until `window-setup-hook' (`lispm-desktop-standalone--hide-at-start') so

@@ -72,7 +72,7 @@
 (declare-function lispm-define-app-character "lispm-characters" (name &rest props))
 (declare-function lispm-remove-app-character "lispm-characters" (name))
 (declare-function lispm-chat "lispm-chat" (agent))
-(declare-function lispm-show "lispm" (agent))
+(declare-function lispm-show "lispm-agent" (agent))
 (declare-function lispm-character-model "lispm-core" (character))
 (declare-function lispm-character-backend "lispm-core" (character))
 (declare-function lispm-character-endpoint "lispm-core" (character))

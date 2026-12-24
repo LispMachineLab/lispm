@@ -24,8 +24,7 @@
 (require 'subr-x)
 
 (defconst lispm-boundaries-layers
-  '((0 . ("lispm-i18n" "lispm-exec" "lispm-local-http" "lispm-websocket"
-          "lispm-agents-context"))
+  '((0 . ("lispm-i18n" "lispm-agents-context"))
     (1 . ("lispm-util" "lispm-secrets" "lispm-core" "lispm-documents" "lispm-workspace" "lispm-job" "lispm-sandbox"
           "lispm-services" "lispm-roles" "lispm-media" "lispm-transcript"
           "lispm-anthropic" "lispm-openai" "lispm-control-protocol" "lispm-api"
@@ -53,7 +52,7 @@
           "lispm-chat-view" "lispm-chat" "lispm-agents-work"
           "lispm-office-scope" "lispm-office-actions"
           "lispm-office-inspect" "lispm-office" "lispm-hyperbole"
-          "lispm-bar-core" "lispm-bar" "lispm-batch" "lispm" "lispm-terminal")))
+          "lispm-bar-core" "lispm-bar" "lispm-batch" "lispm-agent" "lispm" "lispm-terminal")))
   "Mapping from integer layer (0..4) to list of module base names.")
 
 (defconst lispm-boundaries--root

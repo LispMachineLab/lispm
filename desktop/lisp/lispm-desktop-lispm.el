@@ -67,7 +67,7 @@
 (defvar lispm-chat-agent)
 (defvar lispm-session-agent)
 (declare-function lispm-sessions "lispm-runtime" ())
-(declare-function lispm-agent-display-buffer "lispm" (agent))
+(declare-function lispm-agent-display-buffer "lispm-agent" (agent))
 (declare-function lispm-start "lispm-runtime" (&optional role root))
 (declare-function lispm-system-agent "lispm-runtime" ())
 (declare-function lispm-maybe-setup-model "lispm-backend-form" (&optional agent))
@@ -98,8 +98,8 @@
 (declare-function lispm-tell "lispm-turns" (agent text &rest args))
 (declare-function lispm-stop-at-condition "lispm-conditions" (agent))
 (declare-function lispm-chat-schedule "lispm-chat-view" (agent))
-(declare-function lispm-read-role "lispm" (prompt))
-(declare-function lispm-mode-line-mode "lispm" (&optional arg))
+(declare-function lispm-read-role "lispm-agent" (prompt))
+(declare-function lispm-mode-line-mode "lispm-agent" (&optional arg))
 (declare-function lispm-desktop-store-skill-sources "lispm-desktop-store" ())
 (defvar lispm-skill-sources)
 (declare-function lispm-desktop-setup-bar "lispm-desktop-bar" ())
@@ -685,9 +685,9 @@ Panels and its App Store, `lispm-desktop-skill-directory'."
              t)))))
 
 (defun lispm-desktop-setup-lispm ()
-  "Load LispM and register its agents with the agent tools."
+  "Load LispM Agent and register its agents with the agent tools."
   (lispm-desktop-deps-ensure 'lispm)
-  (require 'lispm)
+  (require 'lispm-agent)
   (lispm-desktop-lispm--setup-stage)
   ;; LispM's agents find the desktop's skills, and those the App Store
   ;; installed with its applications; LispM knows nothing of the desktop,

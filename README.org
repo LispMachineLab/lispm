@@ -18,7 +18,7 @@ This repository is the unified LispM OS core. Every layer stays modular and test
 
 | Layer | Path | What it holds | Docs |
 |-------+------+---------------+------|
-| *SDK* | =sdk/= | =lispm-sdk=: UI controls, forms, layout, inline annotations, =lispm-kit= (commands & i18n), =lispm-prebuilt=, and shared =lispm-llm-provider= | [[file:sdk/README.org][sdk/README.org]] |
+| *SDK* | =sdk/= | =lispm-sdk=: UI controls, forms, layout, inline annotations, =lispm-kit= (commands & i18n), =lispm-exec=, =lispm-local-http=, =lispm-websocket=, =lispm-prebuilt=, and shared =lispm-llm-provider= | [[file:sdk/README.org][sdk/README.org]] |
 | *Runtime* | =runtime/= | Optional native runtimes and security: =kernel= (SBCL background worker), =auth= (ECL + libsodium encrypted secrets), =gl= (OpenGL canvas), =security= | [[file:runtime/kernel/README.md][kernel]], [[file:runtime/auth/README.org][auth]], [[file:runtime/gl/README.md][gl]], [[file:runtime/security/README.org][security]] |
 | *Agent* | =agent/= | =lispm-agent=: Emacs-native coding agents, Org transcripts, tools, MCP, skills, and roster | [[file:agent/README.org][agent/README.org]] |
 | *Desktop* | =desktop/= | =lispm-desktop=: classic-style desktop shell, window manager, Control Panels, and App Store | [[file:desktop/README.org][desktop/README.org]] |
@@ -78,7 +78,7 @@ To use the SDK and Agent in an existing Emacs setup (without LispM Desktop):
   (add-to-list 'load-path (expand-file-name dir)))
 
 (require 'lispm-sdk)
-(require 'lispm)
+(require 'lispm-agent)
 (lispm-mode-line-mode 1)
 #+end_src
 
