@@ -44,11 +44,14 @@ all: compile check-layers test
 deps: .deps/.installed
 
 .deps/.installed: lisp/lispm.el test/install-deps.el
-	$(EMACS) -Q --batch -L $(LISPM_UI) -L $(LISPM_AUTH) -l test/install-deps.el
+	$(EMACS) -Q --batch -L $(LISPM_UI) -L $(LISPM_AUTH) -L $(LISPM_KERNEL)/lisp -l test/install-deps.el
 	touch $@
 
 # Warnings are errors: CI compiles with every supported Emacs.
+# Remove orphaned bytecode for runtime primitives moved to lispm-kernel so
+# incremental upgrades do not shadow lispm-kernel/lisp.
 compile: deps
+	rm -f lisp/lispm-exec.elc lisp/lispm-local-http.elc lisp/lispm-websocket.elc
 	$(EMACS) -Q --batch $(DEPS) -L lisp --eval "(setq byte-compile-error-on-warn t)" \
 	  -f batch-byte-compile $(ELS)
 
