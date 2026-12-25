@@ -9,8 +9,15 @@
   (lispm-kernel
    :repo "LispMachineLab/lispm-kernel"
    :tag "v0.11.2"
-   :lisp-dir "lisp"
-   :extra-dirs ("runtime/auth" "runtime/security"))
+   :lisp-dir "lisp")
+  (lispm-auth
+   :repo "LispMachineLab/lispm-auth"
+   :tag "v0.2.12"
+   :lisp-dir ".")
+  (lispm-security
+   :repo "LispMachineLab/lispm-security"
+   :tag "v0.5.3"
+   :lisp-dir ".")
   (lispm-agent
    :repo "LispMachineLab/lispm-agent"
    :tag "v0.32.0"

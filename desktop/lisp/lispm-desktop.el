@@ -64,6 +64,7 @@
                     load-path))
   ;; Keep lispm-kernel/lisp ahead of lispm-agent/lisp.
   (dolist (rel '("lispm-ui" "lispm-kernel/runtime/auth" "lispm-kernel/runtime/security"
+                 "lispm-auth" "lispm-security"
                  "lispm-agent/lisp" "lispm-kernel/lisp"
                  "lispm-desktop/builtin/finder" "lispm-desktop/builtin/stickies"
                  "lispm-desktop/lisp"))
