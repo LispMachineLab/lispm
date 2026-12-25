@@ -27,10 +27,16 @@ Standalone applications install from [[https://github.com/LispMachineLab/lispm-s
 
 * Installation
 
-** macOS (Apple Silicon) and GNU/Linux (Debian 12/13, Ubuntu 22.04/24.04)
+** macOS (Apple Silicon), GNU/Linux (Debian 12/13, Ubuntu 22.04/24.04), and FreeBSD (amd64 / arm64)
 
 #+begin_src sh
 curl -fsSL https://lispm.ai/install.sh | sh
+#+end_src
+
+On FreeBSD, you can also pipe through base =fetch=:
+
+#+begin_src sh
+fetch -o - https://lispm.ai/install.sh | sh
 #+end_src
 
 For the experimental Emacs 32 build:
@@ -38,6 +44,8 @@ For the experimental Emacs 32 build:
 #+begin_src sh
 curl -fsSL https://lispm.ai/install.sh | LISPM_EMACS=32 sh
 #+end_src
+
+On FreeBSD, =install.sh= installs =emacs= (30.1+), =git=, and =curl= via =pkg= when missing; install =sbcl= (=pkg install sbcl=) to build =lispm-kernel= locally. FreeBSD's default =emacs= package disables =XWIDGETS=, so build =editors/emacs= from ports with =XWIDGETS=on= if you need =lispm-browser=.
 
 ** In Your Own Emacs (30.1+)
 
