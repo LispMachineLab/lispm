@@ -33,11 +33,23 @@ Standalone applications install from [[https://github.com/LispMachineLab/lispm-s
 curl -fsSL https://lispm.ai/install.sh | sh
 #+end_src
 
-For the experimental Emacs 32 build:
+For the experimental Emacs 32 build (macOS):
 
 #+begin_src sh
 curl -fsSL https://lispm.ai/install.sh | LISPM_EMACS=32 sh
 #+end_src
+
+** FreeBSD (amd64 / arm64)
+
+Install =curl= first if it is not installed yet (=pkg install curl=), then run:
+
+#+begin_src sh
+curl -fsSL https://lispm.ai/install.sh | sh
+#+end_src
+
+=install.sh= uses an installed GNU Emacs 30.1+ (or installs =emacs= and =git= via =pkg=). Pass =LISPM_EMACS_BIN=/path/to/emacs= to target a specific Emacs build (such as Emacs 32 or a ports build).
+
+For =lispm-kernel=, install SBCL (=pkg install sbcl=); with pinned releases before automatic FreeBSD build fallback, also add =(setopt lispm-kernel-program-source 'build)= to =~/.lispm/user/personal.el=. FreeBSD's default =emacs= package disables =XWIDGETS=, so build =editors/emacs= from ports with =XWIDGETS=on= if you need =lispm-browser=.
 
 ** In Your Own Emacs (30.1+)
 
