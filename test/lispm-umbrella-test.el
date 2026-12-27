@@ -85,6 +85,31 @@
                        (seq-position result-path agent-lisp #'equal)))))
       (delete-directory root t))))
 
+(ert-deftest lispm-umbrella-test-load-path-case-tolerant-removal ()
+  "Case-tolerant `load-path' removal strips umbrella `lisp/' across variants."
+  (let* ((root (make-temp-file "lispm-umbrella-case-" t))
+         (umbrella (expand-file-name "lispm" root))
+         (umbrella-lisp (expand-file-name "lisp" umbrella))
+         (agent-lisp (expand-file-name "lispm-agent/lisp" root)))
+    (unwind-protect
+        (progn
+          (make-directory umbrella-lisp t)
+          (make-directory agent-lisp t)
+          ;; Existing directory with trailing-slash/relative variant matched via `file-equal-p'.
+          (let ((variant (concat umbrella "/./lisp/")))
+            (let ((load-path (list variant)))
+              (lispm-umbrella-setup-load-path umbrella)
+              (should-not (member variant load-path))
+              (should (member agent-lisp load-path))))
+          ;; Non-existent Windows-style case-variant path matched under `windows-nt'.
+          (let* ((system-type 'windows-nt)
+                 (fake-root (expand-file-name "NonExistentWinRoot/lispm" root))
+                 (fake-upper (expand-file-name "NONEXISTENTWINROOT/LISPM/LISP" root))
+                 (load-path (list fake-upper)))
+            (lispm-umbrella-setup-load-path fake-root)
+            (should-not (member fake-upper load-path))))
+      (delete-directory root t))))
+
 (ert-deftest lispm-umbrella-test-bootstraps-missing-agent ()
   "Thin `lisp/lispm.el' bootstraps a missing sibling `lispm-agent' checkout."
   (skip-unless (executable-find "git"))
@@ -104,8 +129,10 @@
                      (expand-file-name "lisp/lispm.el" umbrella) t)
           (copy-file (expand-file-name "components.eld" orig-root)
                      (expand-file-name "components.eld" umbrella) t)
-          (let* ((process-environment (cons (concat "LISPM_GITHUB_URL=file://" origin)
-                                            process-environment))
+          (let* ((origin-url (concat "LISPM_GITHUB_URL=file://"
+                                     (if (string-prefix-p "/" origin) "" "/")
+                                     origin))
+                 (process-environment (cons origin-url process-environment))
                  (load-path (cons (expand-file-name "lisp" umbrella) load-path))
                  (features (delq 'lispm-agent (copy-sequence features)))
                  (lispm-umbrella-auto-bootstrap t)

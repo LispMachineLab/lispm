@@ -60,15 +60,25 @@
   "Return the component alist from `components.eld' under ROOT."
   (plist-get (lispm-umbrella-manifest root) :components))
 
+(defun lispm-umbrella--same-dir-p (a b)
+  "Return non-nil when directory paths A and B refer to the same location."
+  (or (and (file-exists-p a) (file-exists-p b) (file-equal-p a b))
+      (let ((norm-a (file-name-as-directory (expand-file-name a)))
+            (norm-b (file-name-as-directory (expand-file-name b))))
+        (if (memq system-type '(windows-nt ms-dos cygwin))
+            (string-equal-ignore-case norm-a norm-b)
+          (equal norm-a norm-b)))))
+
 (defun lispm-umbrella--latest-tag (url)
   "Return the highest semver `vX.Y.Z' tag on git remote URL, or nil."
-  (with-temp-buffer
-    (when (zerop (call-process "git" nil t nil "ls-remote" "--tags" "--refs" url "v*"))
-      (let (tags)
-        (goto-char (point-min))
-        (while (re-search-forward "refs/tags/\\(v[0-9]+\\.[0-9]+\\.[0-9]+\\)$" nil t)
-          (push (match-string 1) tags))
-        (car (sort tags (lambda (a b) (version< (substring b 1) (substring a 1)))))))))
+  (when-let* ((git (executable-find "git")))
+    (with-temp-buffer
+      (when (zerop (call-process git nil t nil "ls-remote" "--tags" "--refs" url "v*"))
+        (let (tags)
+          (goto-char (point-min))
+          (while (re-search-forward "refs/tags/\\(v[0-9]+\\.[0-9]+\\.[0-9]+\\)\r?$" nil t)
+            (push (match-string 1) tags))
+          (car (sort tags (lambda (a b) (version< (substring b 1) (substring a 1))))))))))
 
 (defun lispm-umbrella-ensure-checkout (parent name sentinel &optional repo)
   "Ensure sibling checkout NAME exists under PARENT containing SENTINEL.
@@ -77,26 +87,29 @@ REPO defaults to `LispMachineLab/NAME'.  Return the checkout directory."
          (sentinel-file (expand-file-name sentinel dir))
          (base-url (string-remove-suffix "/" (or (getenv "LISPM_GITHUB_URL") "https://github.com")))
          (url (concat base-url "/" (or repo (concat "LispMachineLab/" name)) ".git"))
+         (git (executable-find "git"))
          (tag nil))
     (cond
      ((file-readable-p sentinel-file))
+     ((not git)
+      (message "LispM: `git' not found in PATH; cannot bootstrap %s" name))
      ((file-directory-p (expand-file-name ".git" dir))
       (when (and (string-empty-p
                   (with-temp-buffer
-                    (call-process "git" nil t nil "-C" dir "status"
+                    (call-process git nil t nil "-C" dir "status"
                                   "--porcelain" "--untracked-files=no")
                     (string-trim (buffer-string))))
                  (setq tag (lispm-umbrella--latest-tag url))
-                 (zerop (call-process "git" nil nil nil "-C" dir "fetch" "-q" "--tags" "origin")))
-        (call-process "git" nil nil nil "-C" dir "merge" "-q" "--ff-only" tag)))
+                 (zerop (call-process git nil nil nil "-C" dir "fetch" "-q" "--tags" "origin")))
+        (call-process git nil nil nil "-C" dir "merge" "-q" "--ff-only" tag)))
      ((not (file-exists-p dir))
       (setq tag (lispm-umbrella--latest-tag url))
       (let ((args (if tag
                       (list "clone" "-q" "--depth" "1" "--branch" tag url dir)
                     (list "clone" "-q" "--depth" "1" url dir))))
-        (when (and (zerop (apply #'call-process "git" nil nil nil args)) tag)
-          (call-process "git" nil nil nil "-C" dir "remote" "set-branches" "origin" "main")
-          (call-process "git" nil nil nil "-C" dir "checkout" "-q" "-B" "main")))))
+        (when (and (zerop (apply #'call-process git nil nil nil args)) tag)
+          (call-process git nil nil nil "-C" dir "remote" "set-branches" "origin" "main")
+          (call-process git nil nil nil "-C" dir "checkout" "-q" "-B" "main")))))
     dir))
 
 (defun lispm-umbrella-setup-load-path (&optional root)
@@ -110,8 +123,7 @@ of `lispm-agent/lisp'."
     (setq load-path
           (seq-remove (lambda (d)
                         (and (stringp d)
-                             (equal (file-name-as-directory (expand-file-name d))
-                                    umbrella-lisp)))
+                             (lispm-umbrella--same-dir-p d umbrella-lisp)))
                       load-path))
     ;; Order: add lower-priority paths first so `add-to-list' leaves
     ;; `lispm-kernel/lisp' ahead of `lispm-agent/lisp'.

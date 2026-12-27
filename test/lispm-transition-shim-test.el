@@ -19,6 +19,10 @@
     (file-name-directory (or load-file-name buffer-file-name))))
   "Root directory of the `lispm-agent' repository under test.")
 
+(defun lispm-transition-shim-test--file-url (dir)
+  "Return a `file://' URL for DIR compatible with both POSIX and Windows."
+  (concat "file://" (if (string-prefix-p "/" dir) "" "/") dir))
+
 (defun lispm-transition-shim-test--git (dir &rest args)
   "Run git ARGS inside DIR with signing disabled and signal on failure."
   (let ((status (apply #'call-process "git" nil nil nil
@@ -94,7 +98,8 @@ clones missing split repos, updates load-path, and loads real lispm-desktop."
            "v0.31.3")
           (let* ((mono (lispm-transition-shim-test--stage-monorepo home))
                  (shim-lisp (expand-file-name "desktop/lisp" mono))
-                 (process-environment (cons (concat "LISPM_GITHUB_URL=file://" origin)
+                 (process-environment (cons (concat "LISPM_GITHUB_URL="
+                                                    (lispm-transition-shim-test--file-url origin))
                                             process-environment))
                  (load-path (cons shim-lisp load-path))
                  (inhibit-message t))
@@ -145,7 +150,8 @@ is fast-forwarded to the latest release, while a dirty checkout is left untouche
                             ("lisp/lispm-desktop.el" . "(setq lispm-transition-shim-test--ver 'new)\n"))))))
             (let* ((mono (lispm-transition-shim-test--stage-monorepo home))
                    (old-desktop (expand-file-name "lispm-desktop" home))
-                   (process-environment (cons (concat "LISPM_GITHUB_URL=file://" origin)
+                   (process-environment (cons (concat "LISPM_GITHUB_URL="
+                                                      (lispm-transition-shim-test--file-url origin))
                                               process-environment))
                    (load-path (copy-sequence load-path))
                    (inhibit-message t))
@@ -187,7 +193,8 @@ and preserves hand-edited user init files."
                  (managed-early (expand-file-name "early-init.el" user-dir))
                  (custom-init (expand-file-name "init.el" user-dir))
                  (user-emacs-directory (file-name-as-directory user-dir))
-                 (process-environment (cons (concat "LISPM_GITHUB_URL=file://" origin)
+                 (process-environment (cons (concat "LISPM_GITHUB_URL="
+                                                    (lispm-transition-shim-test--file-url origin))
                                             process-environment))
                  (load-path (copy-sequence load-path))
                  (inhibit-message t))
@@ -214,6 +221,50 @@ and preserves hand-edited user init files."
             ;; Root early-init shim forwards cleanly once lispm-desktop exists.
             (load (expand-file-name "desktop/early-init.el" mono) nil 'nomessage)
             (should lispm-transition-shim-test--root-early)))
+      (delete-directory root t))))
+
+(ert-deftest lispm-transition-shim-rewrites-install-ps1-managed-shims ()
+  "`desktop/init.el' rewrites `install.ps1'-managed user shims to ../sys/lispm-desktop/."
+  (skip-unless (executable-find "git"))
+  (let* ((root (make-temp-file "lispm-shim-ps1-" t))
+         (origin (expand-file-name "origin" root))
+         (sys (expand-file-name "sys" root))
+         (user-dir (expand-file-name "user" root)))
+    (unwind-protect
+        (progn
+          (make-directory user-dir t)
+          (lispm-transition-shim-test--make-bare-repo
+           origin "lispm-desktop"
+           '(("builtin/finder/lispm-finder.el" . "(provide 'lispm-finder)\n")
+             ("early-init.el" . "(setq lispm-transition-shim-test--ps1-early t)\n")
+             ("init.el" . "(setq lispm-transition-shim-test--ps1-init t)\n")
+             ("lisp/lispm-desktop.el" . "(provide 'lispm-desktop-ps1-test)\n"))
+           "v0.31.1")
+          (let* ((mono (lispm-transition-shim-test--stage-monorepo sys))
+                 (managed-early (expand-file-name "early-init.el" user-dir))
+                 (managed-init (expand-file-name "init.el" user-dir))
+                 (user-emacs-directory (file-name-as-directory user-dir))
+                 (process-environment (cons (concat "LISPM_GITHUB_URL="
+                                                    (lispm-transition-shim-test--file-url origin))
+                                            process-environment))
+                 (load-path (copy-sequence load-path))
+                 (inhibit-message t))
+            (defvar lispm-transition-shim-test--ps1-early nil)
+            (defvar lispm-transition-shim-test--ps1-init nil)
+            (setq lispm-transition-shim-test--ps1-early nil
+                  lispm-transition-shim-test--ps1-init nil)
+            (with-temp-file managed-early
+              (insert ";; Managed by LispM install.ps1\n(load \"../sys/lispm/desktop/early-init.el\")\n"))
+            (with-temp-file managed-init
+              (insert ";; Managed by LispM install.ps1\n(load \"../sys/lispm/desktop/init.el\")\n"))
+            (load (expand-file-name "desktop/init.el" mono) nil 'nomessage)
+            (should lispm-transition-shim-test--ps1-init)
+            (with-temp-buffer
+              (insert-file-contents managed-early)
+              (should (string-search "../sys/lispm-desktop/early-init.el" (buffer-string))))
+            (with-temp-buffer
+              (insert-file-contents managed-init)
+              (should (string-search "../sys/lispm-desktop/init.el" (buffer-string))))))
       (delete-directory root t))))
 
 (provide 'lispm-transition-shim-test)

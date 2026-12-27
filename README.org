@@ -16,7 +16,7 @@ This repository (=LispMachineLab/lispm=) is the thin top-level umbrella and rele
 
 | Repository | Role |
 |------------+------|
-| [[https://github.com/LispMachineLab/lispm-desktop][lispm-desktop]] | Classic-style desktop shell, window manager, Control Panels, App Store, Finder, Stickies, and =install.sh= |
+| [[https://github.com/LispMachineLab/lispm-desktop][lispm-desktop]] | Classic-style desktop shell, window manager, Control Panels, App Store, Finder, Stickies, and =install.sh= / =install.ps1= |
 | [[https://github.com/LispMachineLab/lispm-agent][lispm-agent]] | Emacs-native coding agents, Org transcripts, tools, MCP/ACP, skills, characters, and roster |
 | [[https://github.com/LispMachineLab/lispm-kernel][lispm-kernel]] | Runtime layer: background SBCL worker, =lispm-exec=, =lispm-local-http=, and =lispm-websocket= |
 | [[https://github.com/LispMachineLab/lispm-auth][lispm-auth]] | Encrypted key store for LispM |
@@ -50,6 +50,16 @@ curl -fsSL https://lispm.ai/install.sh | sh
 =install.sh= uses an installed GNU Emacs 30.1+ (or installs =emacs= and =git= via =pkg=). Pass =LISPM_EMACS_BIN=/path/to/emacs= to target a specific Emacs build (such as Emacs 32 or a ports build).
 
 For =lispm-kernel=, install SBCL (=pkg install sbcl=); with pinned releases before automatic FreeBSD build fallback, also add =(setopt lispm-kernel-program-source 'build)= to =~/.lispm/user/personal.el=. FreeBSD's default =emacs= package disables =XWIDGETS=, so build =editors/emacs= from ports with =XWIDGETS=on= if you need =lispm-browser=.
+
+** Windows 10/11 (Native GNU Emacs 30.1+)
+
+Run in PowerShell:
+
+#+begin_src powershell
+irm https://lispm.ai/install.ps1 | iex
+#+end_src
+
+=install.ps1= uses an installed native GNU Emacs 30.1+ (or installs Emacs and Git via =winget=). Set =$env:LISPM_EMACS_BIN= to the full path of =runemacs.exe= or =emacs.exe= to target a specific Emacs build.
 
 ** In Your Own Emacs (30.1+)
 
