@@ -12,14 +12,14 @@
   (let ((lispm-desktop-shim--bootstrap-only t))
     (load (expand-file-name "lisp/lispm-desktop.el" this-dir) nil 'nomessage))
   (unless (and (file-readable-p target-early) (file-readable-p target-init))
-    (error "LispM split migration incomplete under %s; run install.sh" desktop-dir))
-  ;; Rewrite install.sh-managed shims only after validating both split entry points.
+    (error "LispM split migration incomplete under %s; run install.sh or install.ps1" desktop-dir))
+  ;; Rewrite install.sh/install.ps1-managed shims only after validating both split entry points.
   (dolist (name '("early-init.el" "init.el"))
     (let ((shim (expand-file-name name user-emacs-directory)))
       (when (and (file-regular-p shim) (file-readable-p shim) (file-writable-p shim))
         (with-temp-buffer
           (insert-file-contents shim)
-          (when (and (search-forward ";; Managed by LispM install.sh" nil t)
+          (when (and (re-search-forward ";; Managed by LispM install\\.\\(?:sh\\|ps1\\)" nil t)
                      (progn (goto-char (point-min))
                             (search-forward "../sys/lispm/desktop/" nil t)))
             (replace-match "../sys/lispm-desktop/" t t)
