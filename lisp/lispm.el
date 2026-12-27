@@ -62,12 +62,17 @@
 
 (defun lispm-umbrella--same-dir-p (a b)
   "Return non-nil when directory paths A and B refer to the same location."
-  (or (and (file-exists-p a) (file-exists-p b) (file-equal-p a b))
-      (let ((norm-a (file-name-as-directory (expand-file-name a)))
-            (norm-b (file-name-as-directory (expand-file-name b))))
-        (if (memq system-type '(windows-nt ms-dos cygwin))
-            (string-equal-ignore-case norm-a norm-b)
-          (equal norm-a norm-b)))))
+  (let ((ha (find-file-name-handler a 'file-remote-p))
+        (hb (find-file-name-handler b 'file-remote-p)))
+    (when (and (eq ha hb)
+               (or (null ha)
+                   (equal (file-remote-p a) (file-remote-p b))))
+      (or (and (file-exists-p a) (file-exists-p b) (file-equal-p a b))
+          (let ((norm-a (file-name-as-directory (expand-file-name a)))
+                (norm-b (file-name-as-directory (expand-file-name b))))
+            (if (memq system-type '(windows-nt ms-dos cygwin))
+                (string-equal-ignore-case norm-a norm-b)
+              (equal norm-a norm-b)))))))
 
 (defun lispm-umbrella--latest-tag (url)
   "Return the highest semver `vX.Y.Z' tag on git remote URL, or nil."
