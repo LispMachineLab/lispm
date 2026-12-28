@@ -131,5 +131,37 @@ Return `(EXIT-CODE . OUTPUT)'."
             (should (string-search "total 2" (cdr res)))))
       (delete-directory root t))))
 
+(ert-deftest lispm-eco-lint-test-struct-defaults-and-extra-defining-forms ()
+  "Track default `cl-defstruct' symbols, `defface', and `defvar-keymap'."
+  (let ((root (make-temp-file "lispm-eco-struct-" t)))
+    (unwind-protect
+        (progn
+          (lispm-eco-test--write-files
+           root
+           '(("lispm-core/lispm-core.el" .
+              "(cl-defstruct lispm-core--node val)\n(cl-defstruct (lispm-core--pair (:constructor lispm-core--mk-pair) (:constructor lispm-core--mk-pair-2 (a b)) (:copier nil)) a b)\n(defface lispm-core--face nil \"Face.\")\n(defvar-keymap lispm-core--map)\n(provide 'lispm-core)\n")
+             ("lispm-user/lispm-user.el" .
+              "(defun lispm-user-fn (x)\n  (list (make-lispm-core--node :val x)\n        (lispm-core--node-p x)\n        (copy-lispm-core--node x)\n        (lispm-core--mk-pair)\n        (lispm-core--mk-pair-2 1 2)\n        (copy-lispm-core--pair x)\n        'lispm-core--face\n        lispm-core--map))\n(provide 'lispm-user)\n")))
+          (let* ((report (lispm-eco-lint-scan root))
+                 (keys (mapcar #'lispm-eco-lint-finding-key (plist-get report :findings))))
+            (should (member "private-leak|lispm-user|lispm-user.el|make-lispm-core--node" keys))
+            (should (member "private-leak|lispm-user|lispm-user.el|lispm-core--node-p" keys))
+            (should (member "private-leak|lispm-user|lispm-user.el|copy-lispm-core--node" keys))
+            (should (member "private-leak|lispm-user|lispm-user.el|lispm-core--mk-pair" keys))
+            (should (member "private-leak|lispm-user|lispm-user.el|lispm-core--mk-pair-2" keys))
+            (should-not (member "private-leak|lispm-user|lispm-user.el|copy-lispm-core--pair" keys))
+            (should (member "private-leak|lispm-user|lispm-user.el|lispm-core--face" keys))
+            (should (member "private-leak|lispm-user|lispm-user.el|lispm-core--map" keys))))
+      (delete-directory root t))))
+
+(ert-deftest lispm-eco-lint-test-nonexistent-root-fails-nonzero ()
+  "Nonexistent `--root' signals an error in Lisp and exits non-zero in CLI."
+  (let ((missing (expand-file-name "does-not-exist-lispm-root"
+                                   (make-temp-name "/tmp/lispm-missing-"))))
+    (should-error (lispm-eco-lint-scan missing))
+    (let ((res (lispm-eco-test--run-cli "--root" missing)))
+      (should (= (car res) 1))
+      (should (string-search "root directory does not exist" (cdr res))))))
+
 (provide 'lispm-ecosystem-boundaries-test)
 ;;; lispm-ecosystem-boundaries-test.el ends here

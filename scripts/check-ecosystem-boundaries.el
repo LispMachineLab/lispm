@@ -27,7 +27,7 @@
    (directory-file-name
     (file-name-directory
      (directory-file-name
-      (file-name-directory (or load-file-name buffer-file-name))))))
+      (file-name-directory (or load-file-name buffer-file-name default-directory))))))
   "Default workspace root (parent directory of the `lispm' umbrella repo).")
 
 (defconst lispm-eco-lint--ignored-dirs
@@ -37,18 +37,11 @@
   "Directory basenames skipped when scanning for Elisp sources.")
 
 (defconst lispm-eco-lint--defining-heads
-  '(defun defmacro defsubst defvar defvar-local defconst
-    defcustom defalias defvaralias define-minor-mode
+  '(defun defmacro defsubst defvar defvar-local defvar-keymap defconst
+    defcustom defface defalias defvaralias define-minor-mode
     define-derived-mode define-error cl-defun cl-defmacro
     cl-defmethod cl-defgeneric)
   "Top-level Elisp defining forms that introduce named symbols.")
-
-(defun lispm-eco-lint--syntax-table ()
-  "Return an Emacs Lisp syntax table with line comments enabled."
-  (let ((table (make-syntax-table emacs-lisp-mode-syntax-table)))
-    (modify-syntax-entry ?\; "<" table)
-    (modify-syntax-entry ?\n ">" table)
-    table))
 
 (defun lispm-eco-lint--private-symbol-p (sym)
   "Return non-nil when SYM is a private (`--') symbol."
@@ -134,22 +127,50 @@ directories without Elisp sources are excluded."
                  (lispm-eco-lint--walk-elisp-files repo-dir repo-dir))))
     (sort files (lambda (a b) (string< (car a) (car b))))))
 
+(defun lispm-eco-lint--struct-opt-symbols (opts key default-sym)
+  "Return generated symbol list for `cl-defstruct' option KEY in OPTS.
+Falls back to DEFAULT-SYM when KEY is absent or given with no argument."
+  (let ((matches (seq-filter (lambda (opt)
+                               (or (eq opt key)
+                                   (and (consp opt) (eq (car opt) key))))
+                             opts)))
+    (if (null matches)
+        (list default-sym)
+      (delq nil
+            (mapcar (lambda (opt)
+                      (cond
+                       ((eq opt key) default-sym)
+                       ((null (cdr opt)) default-sym)
+                       ((symbolp (cadr opt)) (cadr opt))))
+                    matches)))))
+
 (defun lispm-eco-lint--record-struct-defs (form repo defs)
   "Record private `--' symbols defined by `cl-defstruct' FORM in REPO into DEFS."
   (let* ((spec (cadr form))
          (name (if (consp spec) (car spec) spec))
          (opts (and (consp spec) (cdr spec)))
-         (conc (if (assq :conc-name opts)
-                   (let ((c (cadr (assq :conc-name opts))))
-                     (if c (format "%s" c) ""))
-                 (concat (symbol-name name) "-"))))
-    (when (lispm-eco-lint--private-symbol-p name)
-      (cl-pushnew repo (gethash name defs) :test #'equal))
-    (dolist (opt '(:constructor :predicate :copier))
-      (when-let* ((entry (assq opt opts))
-                  (sym (cadr entry)))
-        (when (lispm-eco-lint--private-symbol-p sym)
-          (cl-pushnew repo (gethash sym defs) :test #'equal))))
+         (conc-opt (seq-find (lambda (opt)
+                               (or (eq opt :conc-name)
+                                   (and (consp opt) (eq (car opt) :conc-name))))
+                             opts))
+         (conc (cond
+                ((or (null conc-opt) (eq conc-opt :conc-name)
+                     (and (consp conc-opt) (null (cdr conc-opt))))
+                 (concat (symbol-name name) "-"))
+                ((cadr conc-opt) (format "%s" (cadr conc-opt)))
+                (t "")))
+         (generated
+          (append
+           (list name)
+           (lispm-eco-lint--struct-opt-symbols
+            opts :constructor (intern (format "make-%s" name)))
+           (lispm-eco-lint--struct-opt-symbols
+            opts :predicate (intern (format "%s-p" name)))
+           (lispm-eco-lint--struct-opt-symbols
+            opts :copier (intern (format "copy-%s" name))))))
+    (dolist (sym generated)
+      (when (lispm-eco-lint--private-symbol-p sym)
+        (cl-pushnew repo (gethash sym defs) :test #'equal)))
     (dolist (slot (cddr form))
       (unless (stringp slot)
         (let* ((sname (if (consp slot) (car slot) slot))
@@ -219,9 +240,8 @@ directories without Elisp sources are excluded."
               (car (read-from-string (string-join (nreverse parts) " ")))
             (error nil)))))))
 
-(defun lispm-eco-lint--read-file (repo rel-path abs-path table)
-  "Read ABS-PATH using syntax TABLE for REPO/REL-PATH.
-Return `(FORMS . LEGACY-FINDING)'."
+(defun lispm-eco-lint--read-file (repo rel-path abs-path)
+  "Read ABS-PATH for REPO/REL-PATH and return `(FORMS . LEGACY-FINDING)'."
   (with-temp-buffer
     (insert-file-contents abs-path)
     (let* ((reqs (lispm-eco-lint--extract-package-requires))
@@ -232,12 +252,11 @@ Return `(FORMS . LEGACY-FINDING)'."
                            :file rel-path
                            :spec (format "%S" sdk-entry))))
            forms)
-      (with-syntax-table table
-        (goto-char (point-min))
-        (condition-case nil
-            (while (progn (skip-chars-forward " \t\n\r") (not (eobp)))
-              (push (read (current-buffer)) forms))
-          ((end-of-file invalid-read-syntax) nil)))
+      (goto-char (point-min))
+      (condition-case nil
+          (while (progn (skip-chars-forward " \t\n\r") (not (eobp)))
+            (push (read (current-buffer)) forms))
+        ((end-of-file invalid-read-syntax) nil))
       (cons (nreverse forms) legacy))))
 
 (defun lispm-eco-lint--collect-private-refs (forms repo rel-path defs)
@@ -343,8 +362,9 @@ Return `(FORMS . LEGACY-FINDING)'."
 (defun lispm-eco-lint-scan (root)
   "Scan all sibling `lispm*' repositories under ROOT.
 Return plist `(:root DIR :repos LIST :files INT :findings LIST :counts PLIST)'."
+  (unless (file-directory-p root)
+    (error "Workspace root directory does not exist: %s" root))
   (let* ((repos (lispm-eco-lint-discover-repos root))
-         (table (lispm-eco-lint--syntax-table))
          (defs (make-hash-table :test #'eq))
          (provides (make-hash-table :test #'equal))
          (parsed-files nil)
@@ -355,7 +375,7 @@ Return plist `(:root DIR :repos LIST :files INT :findings LIST :counts PLIST)'."
       (pcase-dolist (`(,rel . ,abs) (lispm-eco-lint--repo-elisp-files repo-dir))
         (cl-incf file-count)
         (pcase-let* ((`(,forms . ,legacy)
-                      (lispm-eco-lint--read-file repo rel abs table)))
+                      (lispm-eco-lint--read-file repo rel abs)))
           (when legacy
             (push legacy findings))
           (dolist (form forms)
@@ -454,50 +474,55 @@ Return plist `(:new LIST :known LIST :stale-keys LIST)'."
          (root (plist-get opts :root))
          (baseline-file (plist-get opts :baseline))
          (write-file (plist-get opts :write-baseline))
-         (strict (plist-get opts :strict))
-         (report (lispm-eco-lint-scan root))
-         (findings (plist-get report :findings))
-         (repos (plist-get report :repos))
-         (files (plist-get report :files)))
+         (strict (plist-get opts :strict)))
     (setq command-line-args-left nil)
-    (when write-file
-      (let ((n (lispm-eco-lint-write-baseline write-file findings)))
-        (princ (format "check-ecosystem-boundaries: wrote %d baseline entries to %s (%d repos, %d files)\n"
-                       n write-file (length repos) files))
-        (kill-emacs 0)))
-    (let* ((use-baseline (and baseline-file (not strict)))
-           (partition (when use-baseline
-                        (lispm-eco-lint-apply-baseline
-                         findings (lispm-eco-lint-read-baseline baseline-file))))
-           (active (if use-baseline (plist-get partition :new) findings))
-           (known (if use-baseline (plist-get partition :known) nil))
-           (stale (if use-baseline (plist-get partition :stale-keys) nil)))
-      (dolist (f active)
-        (princ (format "%s\n" (lispm-eco-lint-format-finding f))
-               #'external-debugging-output))
-      (when stale
-        (princ (format "INFO: %d baseline entries are now resolved and can be pruned.\n"
-                       (length stale))))
-      (if (null active)
-          (progn
-            (princ (format "check-ecosystem-boundaries: OK (%d repos, %d files, 0 new findings%s)\n"
+    (unless (file-directory-p root)
+      (princ (format "check-ecosystem-boundaries: ERROR: root directory does not exist: %s\n"
+                     root)
+             #'external-debugging-output)
+      (kill-emacs 1))
+    (let* ((report (lispm-eco-lint-scan root))
+           (findings (plist-get report :findings))
+           (repos (plist-get report :repos))
+           (files (plist-get report :files)))
+      (when write-file
+        (let ((n (lispm-eco-lint-write-baseline write-file findings)))
+          (princ (format "check-ecosystem-boundaries: wrote %d baseline entries to %s (%d repos, %d files)\n"
+                         n write-file (length repos) files))
+          (kill-emacs 0)))
+      (let* ((use-baseline (and baseline-file (not strict)))
+             (partition (when use-baseline
+                          (lispm-eco-lint-apply-baseline
+                           findings (lispm-eco-lint-read-baseline baseline-file))))
+             (active (if use-baseline (plist-get partition :new) findings))
+             (known (if use-baseline (plist-get partition :known) nil))
+             (stale (if use-baseline (plist-get partition :stale-keys) nil)))
+        (dolist (f active)
+          (princ (format "%s\n" (lispm-eco-lint-format-finding f))
+                 #'external-debugging-output))
+        (when stale
+          (princ (format "INFO: %d baseline entries are now resolved and can be pruned.\n"
+                         (length stale))))
+        (if (null active)
+            (progn
+              (princ (format "check-ecosystem-boundaries: OK (%d repos, %d files, 0 new findings%s)\n"
+                             (length repos) files
+                             (if use-baseline
+                                 (format ", %d baselined" (length known))
+                               "")))
+              (kill-emacs 0))
+          (let ((active-counts (lispm-eco-lint--count-by-kind active)))
+            (princ (format "check-ecosystem-boundaries: FAILED (%d repos, %d files; %d private-leak, %d duplicate-provide, %d legacy-package-requires%s)\n"
                            (length repos) files
+                           (plist-get active-counts :private-leak)
+                           (plist-get active-counts :duplicate-provide)
+                           (plist-get active-counts :legacy-package-requires)
                            (if use-baseline
-                               (format ", %d baselined" (length known))
-                             "")))
-            (kill-emacs 0))
-        (let ((active-counts (lispm-eco-lint--count-by-kind active)))
-          (princ (format "check-ecosystem-boundaries: FAILED (%d repos, %d files; %d private-leak, %d duplicate-provide, %d legacy-package-requires%s)\n"
-                         (length repos) files
-                         (plist-get active-counts :private-leak)
-                         (plist-get active-counts :duplicate-provide)
-                         (plist-get active-counts :legacy-package-requires)
-                         (if use-baseline
-                             (format "; %d total with %d baselined"
-                                     (length findings) (length known))
-                           (format "; total %d" (length findings))))
-                 #'external-debugging-output)
-          (kill-emacs 1))))))
+                               (format "; %d total with %d baselined"
+                                       (length findings) (length known))
+                             (format "; total %d" (length findings))))
+                   #'external-debugging-output)
+            (kill-emacs 1)))))))
 
 (provide 'check-ecosystem-boundaries)
 ;;; check-ecosystem-boundaries.el ends here
