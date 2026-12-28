@@ -4,7 +4,7 @@
 
 ;; Author: Ryan.K
 ;; URL: https://github.com/LispMachineLab/lispm
-;; Version: 0.32.0
+;; Version: 0.33.0
 ;; Package-Requires: ((emacs "30.1"))
 ;; Keywords: tools, ai
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
