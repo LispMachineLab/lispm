@@ -4,7 +4,7 @@
  :components
  ((lispm-ui
    :repo "LispMachineLab/lispm-ui"
-   :tag "v0.16.1"
+   :tag "v0.17.0"
    :lisp-dir ".")
   (lispm-kernel
    :repo "LispMachineLab/lispm-kernel"
