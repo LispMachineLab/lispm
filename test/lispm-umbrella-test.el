@@ -59,7 +59,9 @@
       (let ((spec (alist-get name components)))
         (should spec)
         (should (string-prefix-p "LispMachineLab/" (plist-get spec :repo)))
-        (should (string-match-p "\\`v[0-9]+\\.[0-9]+\\.[0-9]+\\'" (plist-get spec :tag)))
+        (should (string-match-p
+                 "\\`v[0-9]+\\.[0-9]+\\.[0-9]+\\(?:-beta\\.\\(?:0\\|[1-9][0-9]*\\)\\)?\\'"
+                 (plist-get spec :tag)))
         (should (stringp (plist-get spec :lisp-dir)))))))
 
 (ert-deftest lispm-umbrella-test-load-path-precedence ()
