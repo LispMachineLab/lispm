@@ -117,6 +117,18 @@ REPO defaults to `LispMachineLab/NAME'.  Return the checkout directory."
           (call-process git nil nil nil "-C" dir "checkout" "-q" "-B" "main")))))
     dir))
 
+(defun lispm-umbrella--component-root (&optional root)
+  "Return the directory holding sibling `lispm-*' checkouts for ROOT.
+Prefers `PARENT/sys' when `install.sh''s isolated `sys/' layout is present
+(containing `lispm-desktop' or `lispm-agent'), otherwise falls back to PARENT."
+  (let* ((repo-root (or root lispm-umbrella-root))
+         (parent (file-name-directory (directory-file-name repo-root)))
+         (sys-dir (expand-file-name "sys" parent)))
+    (if (or (file-directory-p (expand-file-name "lispm-desktop" sys-dir))
+            (file-directory-p (expand-file-name "lispm-agent" sys-dir)))
+        sys-dir
+      parent)))
+
 (defun lispm-umbrella-setup-load-path (&optional root)
   "Add sibling `lispm-*' component directories beside ROOT to `load-path'.
 Removes ROOT's own umbrella `lisp/' directory from `load-path' so it never
@@ -124,15 +136,21 @@ shadows `lispm-agent/lisp/lispm.el', and places `lispm-kernel/lisp' ahead
 of `lispm-agent/lisp'."
   (let* ((repo-root (or root lispm-umbrella-root))
          (umbrella-lisp (file-name-as-directory (expand-file-name "lisp" repo-root)))
-         (parent (file-name-directory (directory-file-name repo-root))))
+         (component-root (lispm-umbrella--component-root repo-root)))
     (setq load-path
           (seq-remove (lambda (d)
                         (and (stringp d)
                              (lispm-umbrella--same-dir-p d umbrella-lisp)))
                       load-path))
+    (let ((ui-src (expand-file-name "lispm-ui/src" component-root)))
+      (when (file-directory-p ui-src)
+        (dolist (sub (directory-files ui-src t "\\`[^.]"))
+          (when (file-directory-p sub)
+            (add-to-list 'load-path sub)))))
     ;; Order: add lower-priority paths first so `add-to-list' leaves
     ;; `lispm-kernel/lisp' ahead of `lispm-agent/lisp'.
     (dolist (rel '("lispm-ui"
+                   "lispm-browser/lisp"
                    "lispm-kernel/runtime/auth"
                    "lispm-kernel/runtime/security"
                    "lispm-auth"
@@ -142,17 +160,17 @@ of `lispm-agent/lisp'."
                    "lispm-desktop/builtin/finder"
                    "lispm-desktop/builtin/stickies"
                    "lispm-desktop/lisp"))
-      (let ((dir (expand-file-name rel parent)))
+      (let ((dir (expand-file-name rel component-root)))
         (when (file-directory-p dir)
           (add-to-list 'load-path dir))))))
 
 (unless lispm-umbrella--bootstrap-only
-  (let* ((parent (file-name-directory (directory-file-name lispm-umbrella-root)))
-         (agent-sentinel (expand-file-name "lispm-agent/lisp/lispm-agent.el" parent)))
+  (let* ((component-root (lispm-umbrella--component-root lispm-umbrella-root))
+         (agent-sentinel (expand-file-name "lispm-agent/lisp/lispm-agent.el" component-root)))
     (when (and lispm-umbrella-auto-bootstrap
                (not (locate-library "lispm-agent"))
                (not (file-readable-p agent-sentinel)))
-      (lispm-umbrella-ensure-checkout parent "lispm-agent" "lisp/lispm-agent.el"))
+      (lispm-umbrella-ensure-checkout component-root "lispm-agent" "lisp/lispm-agent.el"))
     (lispm-umbrella-setup-load-path lispm-umbrella-root)
     (when (locate-library "lispm-agent")
       (require 'lispm-agent))))

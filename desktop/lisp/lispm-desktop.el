@@ -13,9 +13,14 @@
                     (file-name-directory (directory-file-name shim-dir)))))
        (umbrella-lisp (file-name-as-directory (expand-file-name "lisp" repo-root)))
        (parent (file-name-directory (directory-file-name repo-root)))
-       (desktop-dir (expand-file-name "lispm-desktop" parent))
+       (sys-dir (expand-file-name "sys" parent))
+       (component-root
+        (if (file-readable-p (expand-file-name "lispm-desktop/builtin/finder/lispm-finder.el" sys-dir))
+            sys-dir
+          parent))
+       (desktop-dir (expand-file-name "lispm-desktop" component-root))
        (desktop-sentinel (expand-file-name "builtin/finder/lispm-finder.el" desktop-dir))
-       (agent-dir (expand-file-name "lispm-agent" parent))
+       (agent-dir (expand-file-name "lispm-agent" component-root))
        (agent-sentinel (expand-file-name "lisp/lispm-agent.el" agent-dir))
        (base-url (string-remove-suffix "/" (or (getenv "LISPM_GITHUB_URL") "https://github.com")))
        (same-dir-p
@@ -72,19 +77,32 @@
     (error "LispM split migration requires lispm-desktop >= v0.31.0; run install.sh or install.ps1"))
   ;; Also bootstrap sibling lispm-agent when absent (thin umbrella has no agent sources).
   (funcall ensure-repo "lispm-agent" agent-dir agent-sentinel)
-  (setq load-path
-        (seq-remove (lambda (d)
-                      (and (stringp d)
-                           (or (funcall same-dir-p d shim-dir)
-                               (funcall same-dir-p d umbrella-lisp))))
-                    load-path))
+  (let ((legacy-dirs
+         (cons shim-dir
+               (cons umbrella-lisp
+                     (mapcar (lambda (rel) (expand-file-name rel repo-root))
+                             '("sdk" "runtime/auth" "runtime/kernel/lisp" "runtime/security"
+                               "builtin/finder" "builtin/stickies" "agent/lisp"))))))
+    (setq load-path
+          (seq-remove (lambda (d)
+                        (and (stringp d)
+                             (seq-some (lambda (legacy) (funcall same-dir-p d legacy))
+                                       legacy-dirs)))
+                      load-path)))
+  ;; Add layered lispm-ui/src/* subdirectories when present.
+  (let ((ui-src (expand-file-name "lispm-ui/src" component-root)))
+    (when (file-directory-p ui-src)
+      (dolist (sub (directory-files ui-src t "\\`[^.]"))
+        (when (file-directory-p sub)
+          (add-to-list 'load-path sub)))))
   ;; Keep lispm-kernel/lisp ahead of lispm-agent/lisp.
-  (dolist (rel '("lispm-ui" "lispm-kernel/runtime/auth" "lispm-kernel/runtime/security"
+  (dolist (rel '("lispm-ui" "lispm-browser/lisp"
+                 "lispm-kernel/runtime/auth" "lispm-kernel/runtime/security"
                  "lispm-auth" "lispm-security"
                  "lispm-agent/lisp" "lispm-kernel/lisp"
                  "lispm-desktop/builtin/finder" "lispm-desktop/builtin/stickies"
                  "lispm-desktop/lisp"))
-    (let ((dir (expand-file-name rel parent)))
+    (let ((dir (expand-file-name rel component-root)))
       (when (file-directory-p dir)
         (add-to-list 'load-path dir))))
   (unless lispm-desktop-shim--bootstrap-only

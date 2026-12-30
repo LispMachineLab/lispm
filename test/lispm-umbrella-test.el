@@ -182,5 +182,32 @@
       (setq lispm-umbrella-root orig-root)
       (delete-directory root t))))
 
+(ert-deftest lispm-umbrella-test-prefers-sys-layout ()
+  "`lispm-umbrella-setup-load-path' prefers `PARENT/sys/' when present."
+  (let* ((root (make-temp-file "lispm-umbrella-sys-" t))
+         (umbrella (expand-file-name "lispm" root))
+         (umbrella-lisp (expand-file-name "lisp" umbrella))
+         (sys (expand-file-name "sys" root))
+         (sys-desktop (expand-file-name "lispm-desktop/lisp" sys))
+         (sys-agent (expand-file-name "lispm-agent/lisp" sys))
+         (sys-ui-core (expand-file-name "lispm-ui/src/core" sys))
+         (sys-browser (expand-file-name "lispm-browser/lisp" sys)))
+    (unwind-protect
+        (progn
+          (make-directory umbrella-lisp t)
+          (make-directory (expand-file-name "lispm-desktop/lisp" root) t)
+          (make-directory sys-desktop t)
+          (make-directory sys-agent t)
+          (make-directory sys-ui-core t)
+          (make-directory sys-browser t)
+          (let ((load-path (list umbrella-lisp)))
+            (lispm-umbrella-setup-load-path umbrella)
+            (should-not (member umbrella-lisp load-path))
+            (should (member sys-desktop load-path))
+            (should (member sys-agent load-path))
+            (should (member sys-ui-core load-path))
+            (should (member sys-browser load-path))))
+      (delete-directory root t))))
+
 (provide 'lispm-umbrella-test)
 ;;; lispm-umbrella-test.el ends here

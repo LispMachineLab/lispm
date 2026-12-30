@@ -2,7 +2,9 @@
 ;; SPDX-License-Identifier: AGPL-3.0-or-later
 
 (let* ((this-dir (file-name-directory (or load-file-name buffer-file-name)))
-       (target (expand-file-name "../../../lispm-desktop/lisp/lispm-desktop-early.el" this-dir)))
+       (sys-target (expand-file-name "../../../sys/lispm-desktop/lisp/lispm-desktop-early.el" this-dir))
+       (flat-target (expand-file-name "../../../lispm-desktop/lisp/lispm-desktop-early.el" this-dir))
+       (target (if (file-readable-p sys-target) sys-target flat-target)))
   (if (file-readable-p target)
       (load target nil 'nomessage)
     (provide 'lispm-desktop-early)))
