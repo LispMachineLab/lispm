@@ -5,7 +5,12 @@
 
 (let* ((this-dir (file-name-directory (or load-file-name buffer-file-name)))
        (parent (file-name-directory (directory-file-name (file-name-directory (directory-file-name this-dir)))))
-       (desktop-dir (expand-file-name "lispm-desktop" parent))
+       (sys-dir (expand-file-name "sys" parent))
+       (component-root
+        (if (file-readable-p (expand-file-name "lispm-desktop/init.el" sys-dir))
+            sys-dir
+          parent))
+       (desktop-dir (expand-file-name "lispm-desktop" component-root))
        (target-early (expand-file-name "early-init.el" desktop-dir))
        (target-init (expand-file-name "init.el" desktop-dir)))
   ;; Bootstrap lispm-desktop checkout without prematurely loading lisp/lispm-desktop.el.
