@@ -16,11 +16,11 @@
    :lisp-dir ".")
   (lispm-security
    :repo "LispMachineLab/lispm-security"
-   :tag "v0.5.4"
+   :tag "v0.5.5"
    :lisp-dir ".")
   (lispm-agent
    :repo "LispMachineLab/lispm-agent"
-   :tag "v0.35.0"
+   :tag "v0.36.1"
    :lisp-dir "lisp")
   (lispm-desktop
    :repo "LispMachineLab/lispm-desktop"
