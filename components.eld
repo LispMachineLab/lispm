@@ -1,6 +1,6 @@
 ;; -*- lisp-data -*-
 ;; Plain data (read, never evaluated): compatible LispM component releases.
-(:version "0.35.0"
+(:version "0.35.1"
  :components
  ((lispm-ui
    :repo "LispMachineLab/lispm-ui"
@@ -24,6 +24,6 @@
    :lisp-dir "lisp")
   (lispm-desktop
    :repo "LispMachineLab/lispm-desktop"
-   :tag "v0.35.0"
+   :tag "v0.35.1"
    :lisp-dir "lisp"
    :extra-dirs ("builtin/finder" "builtin/stickies"))))
